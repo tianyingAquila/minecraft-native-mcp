@@ -784,3 +784,33 @@ test("createWorldFiles 写入约12%末影珍珠概率的猪灵交易战利品表
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("completeChat 对 OpenAI 兼容网关（如阿里云百炼）自动把 null/undefined 的 content 兜底为空字符串", async () => {
+  let sentBody = null;
+  const fakeFetch = async (_url, opts) => {
+    sentBody = JSON.parse(opts.body);
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { role: "assistant", content: "ok" } }],
+        usage: { prompt_tokens: 10, completion_tokens: 2 },
+      }),
+    };
+  };
+  await completeChat(
+    {
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: null, tool_calls: [{ id: "tc1", type: "function", function: { name: "observe", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "tc1", content: undefined },
+      ],
+    },
+    {
+      config: { provider: "bailian", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "deepseek-v4.1-flash-1017" },
+      apiKey: "test-key",
+      fetchImpl: fakeFetch,
+    },
+  );
+  assert.equal(sentBody.messages[1].content, "");
+  assert.equal(sentBody.messages[2].content, "");
+});

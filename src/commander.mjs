@@ -285,7 +285,7 @@ export class Commander {
       if (has("ender_eye") >= 4 || has("blaze_rod") >= 5) {
         const sh = await safeAssist("stronghold", { structureChunks: 48 });
         if (sh?.found) resources.nearestStronghold = { x: sh.position.x, z: sh.position.z };
-        const ep = await safeAssist("end_portal", { radius: 96 });
+        const ep = await safeAssist("end_portal", { radius: 160 });
         if (ep?.found) resources.endPortal = { pos: ep.position, eyesPresent: ep.eyesPresent, lit: ep.lit };
       }
       if (has("iron_ingot") + has("raw_iron") < 12 && !has("diamond_pickaxe")) {

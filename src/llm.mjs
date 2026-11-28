@@ -604,6 +604,11 @@ export async function completeChat(
       Authorization: "Bearer " + token,
     };
     const cloned = { ...body, model: cfg.model };
+    if (Array.isArray(cloned.messages)) {
+      cloned.messages = cloned.messages.map((m) =>
+        m && (m.content === null || m.content === undefined) ? { ...m, content: "" } : m,
+      );
+    }
     if (!isOfficialDeepSeek(cfg)) {
       delete cloned.thinking;
     }

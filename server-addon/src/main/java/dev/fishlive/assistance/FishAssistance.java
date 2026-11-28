@@ -212,20 +212,32 @@ public final class FishAssistance {
             if(Files.exists(root.resolve(id+".cancel"))){Files.deleteIfExists(root.resolve(id+".cancel"));return true;}
             boolean timedOut=System.currentTimeMillis()>deadline;
             if(!timedOut&&chunk<chunks.size()) {
-                int[] c=chunks.get(chunk);var terrain=level.getChunkSource().getChunkNow(c[0],c[1]);
-                if(terrain==null){chunk++;cell=0;return false;}
+                int minY=level.getMinY();
                 int top=Math.min(level.getMaxY()-1,64);
-                int low=Math.max(level.getMinY()+4,-56);
-                int height=top-low+1;
-                for(int n=0;n<2048&&cell<256*height;n++,cell++) {
-                    int column=cell/height,y=low+cell%height,x=c[0]*16+column%16,z=c[1]*16+column/16;
-                    var p=new BlockPos(x,y,z);probes++;
-                    var state=terrain.getBlockState(p);
-                    if(!state.is(Blocks.END_PORTAL_FRAME)&&!state.is(Blocks.END_PORTAL))continue;
-                    hit=p;distance=p.distSqr(origin);
-                    return finish(false);
+                int low=Math.max(minY+4,-56);
+                for(int batch=0;batch<24&&chunk<chunks.size();batch++,chunk++) {
+                    int[] c=chunks.get(chunk);
+                    var terrain=level.getChunkSource().getChunkNow(c[0],c[1]);
+                    if(terrain==null)continue;
+                    var sections=terrain.getSections();
+                    for(int si=0;si<sections.length;si++) {
+                        int secMinY=minY+si*16;
+                        if(secMinY>top||secMinY+15<low)continue;
+                        var section=sections[si];
+                        if(section==null||section.hasOnlyAir())continue;
+                        if(!section.maybeHas(s->s.is(Blocks.END_PORTAL_FRAME)||s.is(Blocks.END_PORTAL)))continue;
+                        int yStart=Math.max(0,low-secMinY),yEnd=Math.min(15,top-secMinY);
+                        for(int ly=yStart;ly<=yEnd;ly++)for(int lx=0;lx<16;lx++)for(int lz=0;lz<16;lz++) {
+                            probes++;
+                            var state=section.getBlockState(lx,ly,lz);
+                            if(!state.is(Blocks.END_PORTAL_FRAME)&&!state.is(Blocks.END_PORTAL))continue;
+                            hit=new BlockPos(c[0]*16+lx,secMinY+ly,c[1]*16+lz);
+                            distance=hit.distSqr(origin);
+                            return finish(false);
+                        }
+                    }
                 }
-                if(cell>=256*height){chunk++;cell=0;}
+                if(chunk>=chunks.size())return finish(false);
                 return false;
             }
             return finish(timedOut);
