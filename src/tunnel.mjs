@@ -14,50 +14,89 @@ export async function digTunnel(args, {call, signal, discover, placeFloor, equip
   if (!vector || !Number.isInteger(length) || length<1 || length>12 || !['level','down','up'].includes(slope)) throw new Error('矿道方向限north/south/east/west，长度1–12格，坡度level/down/up');
   const started=now(), deadline=started+90000;
   const result={status:'interrupted', direction:args.direction, slope, requestedSteps:length, completedSteps:0, brokenBlocks:0, encountered:[]};
-  let initial, stepPositions, floor, cut, lastSelf;
+  let initial, stepPositions, floor, cut, lastSelf, lastInv = null, lastHostileAt = -Infinity;
   let discoveryStart;
+  const compactInventorySnapshot = inv => [...(inv?.hotbar || []), ...(inv?.main || [])].map(i => ({
+    slot: i.slot,
+    location: i.slot < 9 ? 'hotbar' : 'main',
+    item: String(i.id || '').replace(/^minecraft:/, ''),
+    count: i.count,
+    ...(i.maxDamage ? { durability: `${i.maxDamage - (i.damage ?? 0)}/${i.maxDamage}` } : {}),
+  }));
   const checkDiscovery=async()=>{if(!discover)return;const found=await discover(discoveryStart);if(found.updates?.some(e=>e.salient)){result.discovery=found;stop('new_environment');}};
-  const guard = async ({ allowEmptyFloor = false, requirePickaxe = true } = {}) => {
-    signal?.throwIfAborted();
-    if (now()>=deadline) stop('time_budget');
-    const self=await call('player.getState'); lastSelf=self;
+  const checkVitals = self => {
+    lastSelf = self;
     if (self.gameMode!=='survival' || self.dimension!==initial.dimension) stop('player_state_changed');
     if (self.health<initial.health-.1 || self.health<=10 || (self.air??300)<100 || self.inWater) stop('player_danger');
-    const nearby=await call('perception.entities', {radius:6, kinds:['hostile']});
-    const closeHostiles=(nearby.entities||[]).filter(e=>e.distance<6 && Math.abs((e.y??self.y)-self.y)<=2.6);
-    if (closeHostiles.length) {
-      let threat=closeHostiles.find(e=>e.distance<2.6 || e.x===undefined || e.z===undefined);
-      if (!threat) {
-        for (const e of closeHostiles) {
-          const samples=[0.3, 0.5, 0.7].flatMap(t => {
-            const sx=Math.floor(self.x+(e.x-self.x)*t);
-            const sy=Math.floor((self.y+0.5)+((e.y??self.y)-self.y)*t);
-            const sz=Math.floor(self.z+(e.z-self.z)*t);
-            return [{x:sx,y:sy,z:sz},{x:sx,y:sy+1,z:sz}];
-          });
-          const wall=(await call('fish.probeBlocks', {positions:samples})).blocks||[];
-          let blockedByWall=false;
-          for (let i=0;i<wall.length;i+=2) {
-            const lo=wall[i], hi=wall[i+1];
-            if (lo?.loaded && lo.fullSupport && !lo.air && hi?.loaded && hi.fullSupport && !hi.air) {
-              blockedByWall=true; break;
-            }
-          }
-          if (!blockedByWall) { threat=e; break; }
-        }
-      }
-      if (threat) {
-        stop('hostile_nearby', {
-          hostile: {
-            type: threat.type,
-            distance: Number((threat.distance??0).toFixed(1)),
-            ...(threat.x!==undefined ? {x:Math.floor(threat.x), y:Math.floor(threat.y??self.y), z:Math.floor(threat.z)} : {}),
-          },
-          message: '通道内近处出现无遮挡敌对生物，已停止挖掘。',
+  };
+  const checkHostiles = async (self, nearby) => {
+    const closeHostiles=(nearby?.entities||[]).filter(e=>e.distance<6 && Math.abs((e.y??self.y)-self.y)<=2.6);
+    if (!closeHostiles.length) return;
+    let threat=closeHostiles.find(e=>e.distance<2.6 || e.x===undefined || e.z===undefined);
+    if (!threat) {
+      for (const e of closeHostiles) {
+        const samples=[0.3, 0.5, 0.7].flatMap(t => {
+          const sx=Math.floor(self.x+(e.x-self.x)*t);
+          const sy=Math.floor((self.y+0.5)+((e.y??self.y)-self.y)*t);
+          const sz=Math.floor(self.z+(e.z-self.z)*t);
+          return [{x:sx,y:sy,z:sz},{x:sx,y:sy+1,z:sz}];
         });
+        const wall=(await call('fish.probeBlocks', {positions:samples})).blocks||[];
+        let blockedByWall=false;
+        for (let i=0;i<wall.length;i+=2) {
+          const lo=wall[i], hi=wall[i+1];
+          if (lo?.loaded && lo.fullSupport && !lo.air && hi?.loaded && hi.fullSupport && !hi.air) {
+            blockedByWall=true; break;
+          }
+        }
+        if (!blockedByWall) { threat=e; break; }
       }
     }
-    const blocks=(await call('fish.probeBlocks', {positions:stepPositions})).blocks;
+    if (threat) {
+      stop('hostile_nearby', {
+        hostile: {
+          type: threat.type,
+          distance: Number((threat.distance??0).toFixed(1)),
+          ...(threat.x!==undefined ? {x:Math.floor(threat.x), y:Math.floor(threat.y??self.y), z:Math.floor(threat.z)} : {}),
+        },
+        message: '通道内近处出现无遮挡敌对生物，已停止挖掘。',
+      });
+    }
+  };
+  const lightGuard = async ({ checkBlocks = false } = {}) => {
+    signal?.throwIfAborted();
+    if (now()>=deadline) stop('time_budget');
+    const needHostile = now() - lastHostileAt >= 260;
+    const [self, nearby] = await Promise.all([
+      call('player.getState'),
+      needHostile ? call('perception.entities', {radius:6, kinds:['hostile']}) : Promise.resolve(null),
+    ]);
+    checkVitals(self);
+    if (needHostile) {
+      lastHostileAt = now();
+      await checkHostiles(self, nearby);
+    }
+    if (checkBlocks) {
+      const blocks=(await call('fish.probeBlocks', {positions:stepPositions})).blocks;
+      if (blocks.length!==stepPositions.length || blocks.some(b=>!b.loaded)) stop('unloaded_area');
+      if (blocks.some(b=>b.fluid || HAZARD.test(b.id))) stop('fluid_or_hazard');
+      return blocks;
+    }
+    return null;
+  };
+  const guard = async ({ allowEmptyFloor = false, requirePickaxe = true, skipInventory = false } = {}) => {
+    signal?.throwIfAborted();
+    if (now()>=deadline) stop('time_budget');
+    const [self, nearby, probed, fetchedInv] = await Promise.all([
+      call('player.getState'),
+      call('perception.entities', {radius:6, kinds:['hostile']}),
+      call('fish.probeBlocks', {positions:stepPositions}),
+      skipInventory && lastInv ? Promise.resolve(lastInv) : call('player.getInventory'),
+    ]);
+    lastHostileAt = now();
+    checkVitals(self);
+    await checkHostiles(self, nearby);
+    const blocks = probed.blocks;
     if (blocks.length!==stepPositions.length || blocks.some(b=>!b.loaded)) stop('unloaded_area');
     if (blocks.some(b=>b.fluid || HAZARD.test(b.id))) stop('fluid_or_hazard');
     const support=blocks.find(b=>same(b,floor));
@@ -73,14 +112,19 @@ export async function digTunnel(args, {call, signal, discover, placeFloor, equip
       if (block.falling || block.blockEntity || block.hardness<0) {result.obstacle={id:block.id,position:pos,falling:block.falling,blockEntity:block.blockEntity,hardness:block.hardness};stop('unsafe_or_protected_block');}
       if(blocks.find(b=>b.x===pos.x&&b.z===pos.z&&b.y===pos.y+1)?.falling)stop('falling_ceiling');
     }
-    let inv=await call('player.getInventory');
+    let inv = fetchedInv;
+    lastInv = inv;
     if ([...inv.hotbar,...inv.main].length>=36) {
       if (mergeInventory) {
         await mergeInventory();
         inv = await call('player.getInventory');
+        lastInv = inv;
       }
       if ([...inv.hotbar,...inv.main].length>=36) {
-        stop('inventory_full', { message: '背包已满(36/36)；请先调 organize_inventory 合并零碎堆叠，或用 drop_items(slot, wholeStack: true) 整组丢弃多余圆石/杂石腾出空槽。' });
+        stop('inventory_full', {
+          inventory: compactInventorySnapshot(inv),
+          message: '背包已满(36/36)；请查看返回的完整 inventory 列表，一次性调用 drop_items({ slots: [...] }) 或 drop_items({ items: [...] }) 批量丢完多余杂石，不要一次只丢 1 格。',
+        });
       }
     }
     if (requirePickaxe) {
@@ -95,6 +139,7 @@ export async function digTunnel(args, {call, signal, discover, placeFloor, equip
         }
         if (replacement && equip) {
           await equip(replacement.slot);
+          lastInv = await call('player.getInventory');
         } else if (/diamond|netherite/.test(held.id || '')) {
           stop('tool_nearly_broken', { message: '贵重镐剩余耐久不足 3，已保护性停止；请更换备用镐或合成新镐。' });
         }
@@ -118,7 +163,7 @@ export async function digTunnel(args, {call, signal, discover, placeFloor, equip
       if(slope==='up')cut.unshift({x:feet.x-vector[0],y:feet.y+1,z:feet.z-vector[1]});
       stepPositions=[];
       for(let x=feet.x-1;x<=feet.x+1;x++)for(let z=feet.z-1;z<=feet.z+1;z++)for(let y=feet.y-1;y<=top+1;y++)stepPositions.push({x,y,z});
-      const initialProbe = await guard({ allowEmptyFloor: Boolean(placeFloor), requirePickaxe: false });
+      const initialProbe = await guard({ allowEmptyFloor: Boolean(placeFloor), requirePickaxe: true });
       const initialSupport = initialProbe.find(b=>same(b,floor));
       let needsFloorPlacement = Boolean((!initialSupport?.fullSupport || initialSupport.falling) && initialSupport?.air && placeFloor);
       if (needsFloorPlacement && slope !== 'down') {
@@ -131,14 +176,22 @@ export async function digTunnel(args, {call, signal, discover, placeFloor, equip
           stop('unsupported_floor', { missingFloor: floor, message: `前方落脚格(${floor.x},${floor.y},${floor.z})为空且自动垫块失败：${placeErr.message}` });
         }
       }
+      let brokeAnyInStep = false;
       for (const pos of cut) {
-        const blocks=await guard({ allowEmptyFloor: needsFloorPlacement, requirePickaxe: false }), block=blocks.find(b=>same(b,pos));
+        const block = initialProbe.find(b=>same(b,pos));
         if (!block.air) {
-          await guard({ allowEmptyFloor: needsFloorPlacement, requirePickaxe: true });
-          const broke=await mineBlock(call,pos,{signal,check:() => guard({ allowEmptyFloor: needsFloorPlacement, requirePickaxe: true }),sleep});
+          if (brokeAnyInStep) await lightGuard();
+          const broke=await mineBlock(call,pos,{
+            signal,
+            check:() => lightGuard(),
+            sleep,
+            skipScreenClose: true,
+            cachedInventory: lastInv,
+            pollMs: 90,
+          });
+          brokeAnyInStep = true;
           result.brokenBlocks++;
           if (/_ore$|ancient_debris$/.test(broke.broke)) result.encountered.push({id:broke.broke,position:pos});
-          await call('fish.cancel');
           await checkDiscovery();
         }
       }
@@ -152,49 +205,52 @@ export async function digTunnel(args, {call, signal, discover, placeFloor, equip
           stop('unsupported_floor', { missingFloor: floor, message: `前方落脚格(${floor.x},${floor.y},${floor.z})为空且自动垫块失败：${placeErr.message}` });
         }
       }
-      const beforeWalk=await guard({ requirePickaxe: false });
-      if(cut.some(pos=>!beforeWalk.find(b=>same(b,pos))?.air)) stop('passage_not_clear');
+      if (brokeAnyInStep || result.placedFloors) {
+        const cutCheck = (await call('fish.probeBlocks', {positions: [...cut, floor]})).blocks || [];
+        if (cutCheck.some(b => !b.loaded || b.fluid || HAZARD.test(b.id))) stop('fluid_or_hazard');
+        const floorNow = cutCheck.find(b => same(b, floor));
+        if (!floorNow?.fullSupport || floorNow.falling) stop('unsupported_floor', { missingFloor: floor });
+        if (cut.some(pos => !cutCheck.find(b => same(b, pos))?.air)) stop('passage_not_clear');
+      }
       const moveUntil=Math.min(deadline,now()+6000);
       const stallLimit=slope==='up'?2500:1800;
-      let closest=Infinity, movedAt=now(), lastGuardAt=now(), retriedStepBack=false;
+      const canSprint = slope === 'level' && (lastSelf?.food ?? 20) > 6;
+      let closest=Infinity, movedAt=now(), lastLookAt=-Infinity, retriedStepBack=false;
       try {
         while (true) {
-          if (now()-lastGuardAt>=350) {
-            await guard({ requirePickaxe: false });
-            lastGuardAt=now();
-          } else {
-            signal?.throwIfAborted();
-            if (now()>=deadline) stop('time_budget');
-            const self=await call('player.getState'); lastSelf=self;
-            if (self.gameMode!=='survival' || self.dimension!==initial.dimension) stop('player_state_changed');
-            if (self.health<initial.health-.1 || self.health<=10 || (self.air??300)<100 || self.inWater) stop('player_danger');
-          }
+          await lightGuard();
           const distance=Math.hypot(lastSelf.x-feet.x-.5,lastSelf.z-feet.z-.5);
           const dy=feet.y-lastSelf.y;
-          if(distance<=.25 && Math.abs(dy)<.2) break;
+          if(distance<=.28 && Math.abs(dy)<.2) break;
           if(now()>=moveUntil || now()-movedAt>stallLimit) stop('movement_stalled');
           const progressDist=Math.hypot(distance, dy);
           if(progressDist<closest-.03){closest=progressDist;movedAt=now();}
           if(Math.abs(dy)>1.35) stop('unexpected_height_change');
-          await call('control.lookAt',{x:feet.x+.5,y:lastSelf.y+1.62,z:feet.z+.5});
+          if (now() - lastLookAt >= 220) {
+            await call('control.lookAt',{x:feet.x+.5,y:lastSelf.y+1.62,z:feet.z+.5});
+            lastLookAt = now();
+          }
           if(slope==='up' && !retriedStepBack && dy>0.4 && lastSelf.onGround && now()-movedAt>700){
             retriedStepBack=true;
             await call('control.setInput',{forward:false,back:true,left:false,right:false,jump:false,sneak:false,sprint:false});
-            await sleep(120);
+            await sleep(110);
+            lastLookAt = -Infinity;
           }
           const needJump=slope==='up' && dy>0.08;
-          await call('control.setInput',{forward:distance>.18 || needJump,back:false,left:false,right:false,jump:needJump,sneak:false,sprint:false});
-          await sleep(slope==='up'?120:60);
+          const sprint = canSprint && distance > 0.42;
+          await call('control.setInput',{forward:distance>.18 || needJump,back:false,left:false,right:false,jump:needJump,sneak:false,sprint});
+          await sleep(slope==='up'?105:45);
         }
       } finally {
         await call('control.stop').catch(()=>{});
       }
-      await call('fish.cancel');
       result.completedSteps++;
-      await checkDiscovery();
+      if (!brokeAnyInStep) await checkDiscovery();
     }
+    await call('fish.cancel').catch(()=>{});
     result.status='completed'; result.reason='requested_length_reached';
   } catch(error) {
+    await call('fish.cancel').catch(()=>{});
     signal?.throwIfAborted();
     if (!(error instanceof TunnelStop)) {
       result.reason='action_failed'; result.message=String(error.message).slice(0,500);

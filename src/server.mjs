@@ -59,9 +59,54 @@ const server = http.createServer(async (req, res) => {
       const value = await body(req);
       const advisor = runtime.store.setAdvisor(
         value.clear ? "" : value.text,
-        value.source || "external",
+        value.source || "外部 Agent",
+        { observation: value.observation || value.reason || "", kind: value.kind || "external" },
       );
       return json(res, 200, { ok: true, advisor, state: runtime.store.publicState() });
+    }
+    if (url.pathname === "/api/commander/brief" && req.method === "GET") {
+      const includeGodView = url.searchParams.get("scan") !== "0";
+      const brief = await runtime.commander.buildBrief({ includeGodView });
+      return json(res, 200, brief);
+    }
+    if (url.pathname === "/api/commander/logs" && req.method === "GET") {
+      return json(res, 200, {
+        advisor: runtime.store.advisor,
+        status: runtime.store.commanderStatus,
+        usage: runtime.store.commanderUsage,
+        logs: runtime.store.commanderLogs,
+      });
+    }
+    if (url.pathname === "/api/commander/log" && req.method === "POST") {
+      const value = await body(req);
+      const decision = String(value.decision || (value.clear ? "clear" : value.text ? "advise" : "silent")).toLowerCase();
+      const source = String(value.source || "外部 Agent").trim() || "外部 Agent";
+      const kind = ["human", "external", "builtin", "system"].includes(value.kind) ? value.kind : "external";
+      const observation = String(value.observation || value.reason || "").trim();
+      if (decision === "clear") {
+        runtime.store.setAdvisor("", source, { observation, kind });
+      } else if (decision === "advise") {
+        const text = String(value.text || value.instruction || "").trim();
+        if (!text) return json(res, 400, { error: "decision=advise 时必须提供 text 或 instruction。" });
+        runtime.store.setAdvisor(text, source, { observation, kind });
+      } else {
+        runtime.store.addCommanderLog({
+          source,
+          kind,
+          decision: "silent",
+          observation: observation || "巡检完毕，当前推进正常，保持沉默不打扰。",
+          text: "",
+        });
+        runtime.store.commanderLastInspectAt = Date.now();
+      }
+      return json(res, 200, {
+        ok: true,
+        advisor: runtime.store.advisor,
+        logs: runtime.store.commanderLogs.slice(-20),
+      });
+    }
+    if (url.pathname === "/api/models" && req.method === "GET") {
+      return json(res, 200, runtime.store.modelOverview());
     }
     if (url.pathname === '/api/environment')return json(res,200,await runtime.checkEnvironment());
     if (url.pathname === '/api/worlds')return json(res,200,runtime.worldList());
@@ -123,11 +168,28 @@ const server = http.createServer(async (req, res) => {
           runtime.store.say("气泡测试：接下来去收集木头。", "preview");
           break;
         case "set_advisor":
-          runtime.store.setAdvisor(value.text, value.source || "console");
+        case "commander_send":
+          runtime.store.setAdvisor(value.text, value.source || "人类指挥", {
+            observation: value.observation || "",
+            kind: value.kind || "human",
+          });
           break;
         case "clear_advisor":
-          runtime.store.setAdvisor("", "console");
+        case "commander_clear":
+          runtime.store.setAdvisor("", value.source || "人类指挥", {
+            kind: "human",
+          });
           break;
+        case "save_models":
+          runtime.configureModels({
+            executor: value.executor,
+            commander: value.commander,
+          });
+          break;
+        case "commander_inspect": {
+          const result = await runtime.commander.inspectOnce({ trigger: "manual" });
+          return json(res, 200, { ok: true, result, state: runtime.store.publicState() });
+        }
         case "observer":
           if (runtime.minecraft.child?.exitCode !== null)
             throw new Error("请先准备游戏。");
@@ -180,11 +242,15 @@ server.listen(PORT, "127.0.0.1", () => {
   void runtime.refreshBalance().catch(() => {});
 });
 const balanceTimer = setInterval(() => {
-  if (runtime.store.modelProvider === "bailian") return;
+  const overview = runtime.store.modelOverview();
+  if (!overview.executor.supportsBalance || runtime.store.modelProvider === "bailian") {
+    void runtime.commander.refreshBalance().catch(() => {});
+    return;
+  }
   void runtime
     .refreshBalance()
     .then((balance) => {
-      if (runtime.store.status === "running" && runtime.store.modelProvider !== "bailian" && balance.micros < 1e6)
+      if (balance && runtime.store.status === "running" && runtime.store.modelProvider !== "bailian" && balance.micros < 1e6)
         void runtime.pause("low_balance", "账户余额低于 1 元，已保存暂停。");
     })
     .catch(() => {

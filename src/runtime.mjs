@@ -2,7 +2,15 @@ import { Store } from "./state.mjs";
 import { Minecraft } from "./minecraft.mjs";
 
 import { Agent } from "./agent.mjs";
-import { fetchBalance, bailianFallbackConfig } from "./deepseek.mjs";
+import { Commander } from "./commander.mjs";
+import { bailianFallbackConfig } from "./deepseek.mjs";
+import {
+  fetchOfficialDeepSeekBalance,
+  isOfficialDeepSeek,
+  normalizeRoleConfig,
+  resolveRoleCredential,
+  saveCredentials,
+} from "./llm.mjs";
 
 import { NativeClient } from "./native-client.mjs";
 import { ClientActions } from "./client-actions.mjs";
@@ -32,6 +40,7 @@ export class Runtime {
           },
         });
     this.agent = new Agent(this);
+    this.commander = new Commander(this);
     this.environmentPrepare=prepareEnvironment;
     this.portCheck=checkGamePorts;
     this.busy = false;
@@ -68,14 +77,51 @@ export class Runtime {
       this.store.inventory;
   }
   async refreshBalance() {
+    const exCfg = normalizeRoleConfig(this.store.settings.executor, "executor");
+    const exCred = resolveRoleCredential("executor", exCfg.provider);
+    void this.commander.refreshBalance().catch(() => {});
+    if (!isOfficialDeepSeek(exCfg) || this.store.modelProvider === "bailian") {
+      this.store.balance = null;
+      this.store.balanceError = "";
+      return null;
+    }
     try {
-      this.store.balance = await fetchBalance();
+      this.store.balance = await fetchOfficialDeepSeekBalance(exCred.apiKey);
       this.store.balanceError = "";
       return this.store.balance;
     } catch (e) {
       this.store.balanceError = e.message;
       throw e;
     }
+  }
+  configureModels(payload = {}) {
+    const credPatch = {};
+    if (payload.executor) {
+      if (payload.executor.clearKey) credPatch.executor = { apiKey: "" };
+      else if (typeof payload.executor.apiKey === "string" && payload.executor.apiKey.trim()) {
+        credPatch.executor = { apiKey: payload.executor.apiKey.trim() };
+      }
+    }
+    if (payload.commander) {
+      if (payload.commander.clearKey) credPatch.commander = { apiKey: "" };
+      else if (typeof payload.commander.apiKey === "string" && payload.commander.apiKey.trim()) {
+        credPatch.commander = { apiKey: payload.commander.apiKey.trim() };
+      }
+    }
+    if (Object.keys(credPatch).length) {
+      saveCredentials(credPatch);
+    }
+    this.store.configureModels({
+      executor: payload.executor,
+      commander: payload.commander,
+    });
+    if (this.store.status === "running") {
+      this.commander.start();
+    } else {
+      this.commander.stop();
+      this.store.commanderStatus = "idle";
+    }
+    void this.refreshBalance().catch(() => {});
   }
   async prepare({requireModel=true}={}) {
     if (this.busy) throw new Error("正在执行另一个操作。");
@@ -90,20 +136,30 @@ export class Runtime {
     this.prepareTask = (async () => {
       try {
         if(requireModel){
+          const exCfg = normalizeRoleConfig(this.store.settings.executor, "executor");
+          const exCred = resolveRoleCredential("executor", exCfg.provider);
           const fallback = bailianFallbackConfig();
           if (process.env.FISH_MODEL_PROVIDER === "bailian" && fallback) {
             this.store.modelProvider = "bailian";
-            this.store.event("已按配置直接使用阿里云百炼 " + fallback.model + "。");
+            this.store.event("已按环境变量直接使用阿里云百炼 " + fallback.model + "。");
+          } else if (!isOfficialDeepSeek(exCfg)) {
+            if (!exCred.hasKey) {
+              throw new Error(`执行者已选择 ${exCfg.label}（${exCfg.model}），但尚未填写 API Key，请先在控制台填入。`);
+            }
+            this.store.modelProvider = exCfg.provider;
+            this.store.balance = null;
+            this.store.balanceError = "";
+            this.store.event(`执行者已就绪：${exCfg.label} · ${exCfg.model}。`);
           } else {
-            this.store.reason='正在核对 DSH 的 DeepSeek API 配置与余额。';
+            this.store.reason='正在核对 DeepSeek API 配置与余额。';
             try {
               const balance=await this.refreshBalance();
-              if(!balance.available||balance.micros<1000000){
+              if(!balance?.available||balance.micros<1000000){
                 if (fallback) {
                   this.store.modelProvider = "bailian";
                   this.store.event("官方 DeepSeek 余额不足 ¥1，已切换至阿里云百炼 " + fallback.model + "。");
                 } else {
-                  throw new Error('DeepSeek 账户不可用或余额不足 ¥1，请在 DSH 配置官方API凭据并充值。');
+                  throw new Error('DeepSeek 账户不可用或余额不足 ¥1，请在控制台检查 API Key 并充值。');
                 }
               } else {
                 this.store.modelProvider = "official";
@@ -117,6 +173,7 @@ export class Runtime {
               }
             }
           }
+          void this.commander.refreshBalance().catch(() => {});
         }
         await this.observer.close();
         await this.mcp.close();
@@ -222,11 +279,17 @@ export class Runtime {
     if (this.agent.task) await this.agent.task;
     if (this.pauseTask) await this.pauseTask;
     if (!this.mcp.client) await this.prepare();
+    const exCfg = normalizeRoleConfig(this.store.settings.executor, "executor");
+    const exCred = resolveRoleCredential("executor", exCfg.provider);
     const fallback = bailianFallbackConfig();
     if (process.env.FISH_MODEL_PROVIDER === "bailian" && fallback) {
       this.store.modelProvider = "bailian";
-    }
-    if (this.store.modelProvider !== "bailian") {
+    } else if (!isOfficialDeepSeek(exCfg)) {
+      if (!exCred.hasKey) {
+        throw new Error(`执行者 ${exCfg.label} 尚未填写 API Key，请先在控制台填入。`);
+      }
+      this.store.modelProvider = exCfg.provider;
+    } else if (this.store.modelProvider !== "bailian") {
       try {
         await this.refreshBalance();
         if (epoch !== this.lifecycle) return;
@@ -261,6 +324,7 @@ export class Runtime {
     this.store.startClock();
     this.store.event("开始自主冒险。");
     void this.agent.begin(options);
+    this.commander.start();
   }
   async withFrozenGame(work) {
     const signal = this.agent.controller.signal, epoch = this.lifecycle;
@@ -307,6 +371,8 @@ export class Runtime {
       return;
     this.pauseTask = (async () => {
       this.store.status = "pausing";
+      this.commander.stop();
+      this.store.commanderStatus = "idle";
       this.agent.abort();
       this.vision?.clear();
       this.store.stopClock();
@@ -345,6 +411,7 @@ export class Runtime {
   }
   async close() {
     this.preparationController?.abort();
+    this.commander.stop();
     clearInterval(this.timer);
     this.lifecycle++;
     this.vision?.clear();

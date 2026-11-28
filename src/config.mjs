@@ -23,17 +23,47 @@ export const DEFAULTS = {
   streamingEnabled:false,
   minecraftHome:'',
   minecraftVersion:'auto',
+  executor: {
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+  },
+  commander: {
+    mode: "off",
+    intervalSeconds: 180,
+    provider: "gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    model: "gemini-2.5-pro",
+    godView: true,
+  },
 };
 export function readSettings() {
   const legacyVersion=fs.existsSync(path.join(ROOT,'runtime/native-client/launch.json'))?'1.21.4':undefined;
   try {
-    return {
+    const raw = JSON.parse(fs.readFileSync(path.join(DATA, "settings.json"), "utf8"));
+    const merged = {
       ...DEFAULTS,
       ...(legacyVersion?{resolvedVersion:legacyVersion}:{}),
-      ...JSON.parse(fs.readFileSync(path.join(DATA, "settings.json"), "utf8")),
+      ...raw,
+      executor: {
+        ...DEFAULTS.executor,
+        ...(raw.model ? { model: raw.model } : {}),
+        ...(raw.executor || {}),
+      },
+      commander: {
+        ...DEFAULTS.commander,
+        ...(raw.commander || {}),
+      },
     };
+    merged.model = merged.executor.model || merged.model;
+    return merged;
   } catch {
-    return { ...DEFAULTS,...legacyVersion?{resolvedVersion:legacyVersion}:{} };
+    return {
+      ...DEFAULTS,
+      ...legacyVersion?{resolvedVersion:legacyVersion}:{},
+      executor: { ...DEFAULTS.executor },
+      commander: { ...DEFAULTS.commander },
+    };
   }
 }
 export function saveSettings(settings) {

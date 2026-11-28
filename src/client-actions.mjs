@@ -105,7 +105,7 @@ const CUSTOM = [
   {name:'mine_block',description:'挖开指定的单个已观察方块，例如挡路石墙。正常生存挖掘、工具和距离限制生效，不保证掉落已捡到；不要向未观察坐标盲挖。',inputSchema:schema(xyz,['x','y','z'])},
   {name:'wait_for_game',description:'只在确有短时熔炼/冷却等需要时等待1–5秒，危险时提前结束。不能连续站着等天亮或用等待逃避任务；自主模式连续两次后必须选择实际任务。',inputSchema:schema({seconds:{type:'integer',minimum:1,maximum:5}},['seconds'])},
   {name:'recover_position',description:'卡在原地或水下溺水时脱困：若处于水中或氧气不足，程序会持续按住跳跃上浮换气并尝试上岸（低血也可用）；在陆地卡住时核验附近两格安全通路并短距离挪动。',inputSchema:schema()},
-  {name:'drop_items',description:'丢出指定背包格的已有物品。清理多余圆石/泥土/杂石腾空槽时，传 wholeStack: true 或数量1–64；在窄矿道内会自动在侧边挖出2格深小垃圾坑并定向精准丢入，防止被吸回背包。不要丢主线工具和贵重物品。',inputSchema:schema({slot:{type:'integer',minimum:0,maximum:35},count:{type:'integer',minimum:1,maximum:64},wholeStack:{type:'boolean'}},['slot'])},
+  {name:'drop_items',description:'丢出指定背包格的已有物品，强烈推荐一次批量丢完！可传 slots:[9,10,14,...] 一次性整组丢弃多个格子，或传 items:[{slot,wholeStack:true}|{slot,count}] 精确批量丢弃，也兼容单格 slot+wholeStack/count。程序只挖一个2格深垃圾坑并将所有指定物品一口气精准丢入。不要丢主线工具和贵重物品。',inputSchema:schema({slot:{type:'integer',minimum:0,maximum:35},count:{type:'integer',minimum:1,maximum:64},wholeStack:{type:'boolean'},slots:{type:'array',minItems:1,maxItems:36,items:{type:'integer',minimum:0,maximum:35}},items:{type:'array',minItems:1,maxItems:36,items:{type:'object',additionalProperties:false,properties:{slot:{type:'integer',minimum:0,maximum:35},count:{type:'integer',minimum:1,maximum:64},wholeStack:{type:'boolean'}},required:['slot']}}})},
   {
     name: "get_game_state",
     description: "读取当前真实血量、饱食度、位置、背包与附近生物。",

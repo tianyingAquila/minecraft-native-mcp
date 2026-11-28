@@ -11,6 +11,13 @@ import {
   ServiceError,
   bailianFallbackConfig,
 } from "./deepseek.mjs";
+import {
+  completeChat,
+  fetchOfficialDeepSeekBalance,
+  isOfficialDeepSeek,
+  normalizeRoleConfig,
+  resolveRoleCredential,
+} from "./llm.mjs";
 import { unwrap } from "./mcp.mjs";
 import { VISION_TOOL } from "./vision.mjs";
 import { ProgressGuard } from './progress.mjs';
@@ -62,13 +69,15 @@ const localTools = [
 export class Agent {
   constructor(
     runtime,
-    { balanceFn = fetchBalance, chatFn = chatCompletion } = {},
+    { balanceFn = null, chatFn = null } = {},
   ) {
     this.runtime = runtime;
     this.store = runtime.store;
     this.mcp = runtime.mcp;
-    this.balanceFn = balanceFn;
-    this.chatFn = chatFn;
+    this.customBalanceFn = balanceFn;
+    this.customChatFn = chatFn;
+    this.balanceFn = balanceFn || fetchBalance;
+    this.chatFn = chatFn || chatCompletion;
     this.history = [];
     this.notes = "";
     this.memory = '';
@@ -82,7 +91,66 @@ export class Agent {
     this.feedback = null;
     this.reactedEvent = null;
     this.seenDiscoveries=new Set();
+    this.recentActionLog = [];
     this.idleRounds=0;this.waitStreak=0;this.forceAction=false;this.recoveryNote=null;
+  }
+  executorProfile() {
+    const cfg = normalizeRoleConfig(this.store.settings.executor, "executor");
+    const cred = resolveRoleCredential("executor", cfg.provider);
+    return { cfg, cred, officialDeepSeek: isOfficialDeepSeek(cfg) };
+  }
+  async callExecutorBalance() {
+    if (this.balanceFn !== fetchBalance) return this.balanceFn();
+    const { cfg, cred, officialDeepSeek } = this.executorProfile();
+    if (!officialDeepSeek) return null;
+    return fetchOfficialDeepSeekBalance(cred.apiKey);
+  }
+  async callExecutorChat(body, { signal, useBailianFallback = false } = {}) {
+    if (this.chatFn !== chatCompletion) {
+      return this.chatFn(body, {
+        signal,
+        provider: useBailianFallback ? "bailian" : this.store.modelProvider,
+      });
+    }
+    if (useBailianFallback || this.store.modelProvider === "bailian") {
+      const fb = bailianFallbackConfig();
+      if (fb) {
+        const fbCred = resolveRoleCredential("executor", "bailian");
+        if (fbCred.hasKey) {
+          return completeChat(body, {
+            config: { provider: "bailian", baseUrl: fb.baseUrl, model: fb.model },
+            apiKey: fbCred.apiKey,
+            signal,
+            role: "executor",
+          });
+        }
+      }
+    }
+    const { cfg, cred } = this.executorProfile();
+    return completeChat(body, {
+      config: cfg,
+      apiKey: cred.apiKey,
+      signal,
+      role: "executor",
+    });
+  }
+  recordRecentAction(name, args, state, ms, detail = "") {
+    const summaryArgs = {};
+    for (const [k, v] of Object.entries(args || {})) {
+      if (k === "say" || k === "reaction") continue;
+      summaryArgs[k] = typeof v === "string" && v.length > 60 ? v.slice(0, 60) + "…" : v;
+    }
+    this.recentActionLog.push({
+      at: new Date().toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }),
+      tool: name,
+      args: summaryArgs,
+      state,
+      ms,
+      ...(detail ? { detail: String(detail).slice(0, 120) } : {}),
+    });
+    if (this.recentActionLog.length > 40) {
+      this.recentActionLog = this.recentActionLog.slice(-40);
+    }
   }
   get sessionFile() {
     return path.join(DATA, "agent-" + gameWorldName(this.store.settings) + ".json");
@@ -140,8 +208,10 @@ export class Agent {
     await this.runtime.withFrozenGame(async () => {
       const request = summaryRequest(body);
       const fallback = bailianFallbackConfig();
-      if (this.store.modelProvider !== "bailian") {
-        const balance = await this.balanceFn();
+      const { officialDeepSeek } = this.executorProfile();
+      const shouldCheckBalance = this.balanceFn !== fetchBalance ? this.store.modelProvider !== "bailian" : (officialDeepSeek && this.store.modelProvider !== "bailian");
+      if (shouldCheckBalance) {
+        const balance = await this.callExecutorBalance();
         this.store.balance = balance;
         this.controller.signal.throwIfAborted();
         if (this.store.status !== 'running') throw new DOMException('已暂停','AbortError');
@@ -156,7 +226,7 @@ export class Agent {
       }
       await this.mcp.assertReady?.();
       this.controller.signal.throwIfAborted();
-      const response = await this.chatFn(request,{signal:this.controller.signal,provider:this.store.modelProvider});
+      const response = await this.callExecutorChat(request,{signal:this.controller.signal});
       this.recordUsage(request,response,'context_compaction');
       this.controller.signal.throwIfAborted();
       if (this.store.status !== 'running') throw new DOMException('已暂停','AbortError');
@@ -230,10 +300,29 @@ export class Agent {
       ];
       if(requireAction){const active=tools.filter(t=>t.function.name==='inspect_game_screen'||!PASSIVE.has(t.function.name)&&!this.mcp.isReadOnly?.(t.function.name));if(active.length)tools=active;}
       const advisorLine = this.store.advisor?.text
-        ? "\n外部建议（请优先参考，结合当前真实状态执行）：" + this.store.advisor.text
+        ? "\n指挥者/外部建议（请优先参考，结合当前真实状态执行）：" + this.store.advisor.text
         : "";
+      const invObj = situationOf(snapshot)?.inventory;
+      const fullBagAlert =
+        invObj && Number.isFinite(invObj.freeSlots) && invObj.freeSlots <= 2
+          ? "\n【背包已满/将满提示】当前空位仅剩 " +
+            invObj.freeSlots +
+            " 格（" +
+            invObj.usedSlots +
+            "/36）。完整 36 格背包与快捷栏清单：" +
+            JSON.stringify(
+              (invObj.stacks || []).map((s) => ({
+                slot: s.slot,
+                loc: s.location,
+                item: s.name,
+                count: s.count,
+                ...(s.durability ? { dur: `${s.durability.remaining}/${s.durability.maximum}` } : {}),
+              })),
+            ) +
+            "。请直接一次性调用 drop_items({ slots: [格号1, 格号2, ...] }) 或 drop_items({ items: [...] }) 把所有多余杂物一口气丢完！"
+          : "";
       const current =
-        "当前阶段目标（直播目标板持续显示，阶段未改变时不要重写）：" + this.store.goal + advisorLine + "\n当前真实游戏状态：\n" +
+        "当前阶段目标（直播目标板持续显示，阶段未改变时不要重写）：" + this.store.goal + advisorLine + fullBagAlert + "\n当前真实游戏状态：\n" +
         encodeObservation(snapshot) +
         '\n上一主要动作的真实反馈：'+JSON.stringify(this.feedback)+'\n当前是否适合轻量反应：'+reactionAllowed(this.feedback,snapshot)+
         "\n执行反馈（重复失败时必须先解决原因，不要重复开关同一容器）：" + JSON.stringify(this.progress.advice()) +
@@ -264,8 +353,9 @@ export class Agent {
             },
           ]
         : current;
+      const { cfg: execCfg, officialDeepSeek } = this.executorProfile();
       const body = {
-        model: this.store.settings.model,
+        model: execCfg.model || this.store.settings.model,
         messages: [
           { role: "system", content: system },
           ...this.history.flat(),
@@ -274,7 +364,7 @@ export class Agent {
         tools,
         tool_choice: requireAction&&tools.length ? "required" : "auto",
         max_tokens: this.store.settings.maxOutputTokens,
-        thinking: { type: "disabled" },
+        ...(officialDeepSeek ? { thinking: { type: "disabled" } } : {}),
         temperature: 0.7,
       };
       this.store.contextPressure = {...contextPressure(body,this.contextMeter),thresholdTokens:CONTEXT_TRIGGER_TOKENS};
@@ -284,10 +374,11 @@ export class Agent {
       }
       phaseAt=Date.now();
       const fallback = bailianFallbackConfig();
-      if (this.store.modelProvider !== "bailian") {
+      const shouldCheckBalance = this.balanceFn !== fetchBalance ? this.store.modelProvider !== "bailian" : (officialDeepSeek && this.store.modelProvider !== "bailian");
+      if (shouldCheckBalance) {
         let balance;
         try {
-          balance = await this.balanceFn();
+          balance = await this.callExecutorBalance();
         } catch (e) {
           if (fallback) {
             this.store.modelProvider = "bailian";
@@ -315,6 +406,8 @@ export class Agent {
             }
           }
         }
+      } else {
+        this.store.performance.balanceMs = 0;
       }
       if (this.controller.signal.aborted || this.store.status !== "running")
         return;
@@ -324,21 +417,21 @@ export class Agent {
       phaseAt=Date.now();
       let response;
       try {
-        response = await this.chatFn(body, {
+        response = await this.callExecutorChat(body, {
           signal: this.controller.signal,
-          provider: this.store.modelProvider,
         });
       } catch (e) {
         if (
           this.store.modelProvider !== "bailian" &&
+          officialDeepSeek &&
           fallback &&
           e?.code === "MODEL_HTTP_402"
         ) {
           this.store.modelProvider = "bailian";
           this.store.event("官方 DeepSeek 返回 402 余额不足，已自动切换至阿里云百炼 " + fallback.model + " 重试。");
-          response = await this.chatFn(body, {
+          response = await this.callExecutorChat(body, {
             signal: this.controller.signal,
-            provider: "bailian",
+            useBailianFallback: true,
           });
         } else {
           throw e;
@@ -495,9 +588,10 @@ export class Agent {
         signal: this.controller.signal,
         remainingMs: () => this.store.remaining(),
       }); }
-      catch(e){const cancelled=this.controller.signal.aborted||e.name==='AbortError';if(spoken){if(!cancelled)this.store.say(failureCommentary({message:e.message}),name);this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result:{state:cancelled?'cancelled':'failed',result:e.message,evidence:e.gameEvidence},at:Date.now()};}this.store.event('游戏结果：'+name+(cancelled?' cancelled':' failed'));throw e;}
+      catch(e){const cancelled=this.controller.signal.aborted||e.name==='AbortError';if(spoken){if(!cancelled)this.store.say(failureCommentary({message:e.message}),name);this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result:{state:cancelled?'cancelled':'failed',result:e.message,evidence:e.gameEvidence},at:Date.now()};}this.recordRecentAction(name,args,cancelled?'cancelled':'failed',Date.now()-started,e.message);this.store.event('游戏结果：'+name+(cancelled?' cancelled':' failed'));throw e;}
       finally {this.store.performance.actionMs=Date.now()-started;this.store.performance.action=name;}
       if(spoken)this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result,at:Date.now()};
+      this.recordRecentAction(name,args,result?.state||'unknown',Date.now()-started,result?.result?.reason||result?.message||'');
       if(result.state==='failed'&&spoken)this.store.say(failureCommentary(result),name);
       if (name === "goal_add" && args.activate && args.title)
         this.store.goal = String(args.title).slice(0, 100);

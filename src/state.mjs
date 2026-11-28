@@ -3,6 +3,13 @@ import path from "node:path";
 import { DATA, FIXED_NOTE, readSettings, saveSettings } from "./config.mjs";
 import {SetupState} from './setup-state.mjs';
 import {SUPPORTED_VERSIONS,validateWorldId} from './versions.mjs';
+import {
+  PROVIDER_PRESETS,
+  VALID_PROVIDERS,
+  isOfficialDeepSeek,
+  normalizeRoleConfig,
+  resolveRoleCredential,
+} from "./llm.mjs";
 export class Store {
   constructor({ persist = true } = {}) {
     this.persist = persist;
@@ -12,7 +19,21 @@ export class Store {
     this.reason = "";
     this.balance = null;
     this.balanceError = "";
-    this.modelProvider = "official";
+    this.commanderBalance = null;
+    this.commanderBalanceError = "";
+    this.commanderStatus = "idle";
+    this.commanderLastInspectAt = null;
+    this.commanderLogs = [];
+    this.commanderLogSeq = 0;
+    this.commanderUsage = {
+      calls: 0,
+      prompt: 0,
+      completion: 0,
+      cached: 0,
+      adviseCount: 0,
+      silentCount: 0,
+    };
+    this.modelProvider = this.settings.executor?.provider === "bailian" ? "bailian" : "official";
     this.advisor = null;
     this.goal = "准备踏上击杀末影龙的旅程";
     this.health = null;
@@ -45,6 +66,13 @@ export class Store {
           if (saved.status !== "stopped")
             this.runningMs = Number(saved.runningMs) || 0;
           this.usage = saved.usage || this.usage;
+          if (saved.commanderUsage) {
+            this.commanderUsage = { ...this.commanderUsage, ...saved.commanderUsage };
+          }
+          if (Array.isArray(saved.commanderLogs)) {
+            this.commanderLogs = saved.commanderLogs.slice(-120);
+            this.commanderLogSeq = this.commanderLogs.reduce((m, x) => Math.max(m, Number(x.seq) || 0), 0);
+          }
         }
       } catch {}
     }
@@ -79,25 +107,65 @@ export class Store {
   sayReaction(text,eventId){
     if(text)this.reaction={seq:++this.reactionSeq,text,eventId,at:Date.now()};
   }
-  setAdvisor(text, source = "console") {
+  addCommanderLog({
+    source = "指挥者",
+    kind = "external",
+    decision = "silent",
+    observation = "",
+    text = "",
+    elapsedMs = null,
+  } = {}) {
+    const entry = {
+      seq: ++this.commanderLogSeq,
+      at: Date.now(),
+      source: String(source || "指挥者").replace(/\s+/g, " ").trim().slice(0, 60) || "指挥者",
+      kind: ["builtin", "external", "human", "system"].includes(kind) ? kind : "external",
+      decision: ["advise", "silent", "clear", "error"].includes(decision) ? decision : "silent",
+      observation: String(observation || "").replace(/\s+/g, " ").trim().slice(0, 260),
+      text: String(text || "").replace(/\s+/g, " ").trim().slice(0, 500),
+      ...(Number.isFinite(elapsedMs) ? { elapsedMs } : {}),
+    };
+    this.commanderLogs.push(entry);
+    this.commanderLogs = this.commanderLogs.slice(-120);
+    this.save();
+    return entry;
+  }
+  setAdvisor(text, source = "人类指挥", meta = {}) {
     const clean = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+    const label = String(source || "人类指挥").replace(/\s+/g, " ").trim().slice(0, 60) || "人类指挥";
+    const kind = meta.kind || (label.includes("人类") || label === "控制台" || label === "console" ? "human" : "external");
     if (!clean) {
       if (this.advisor) {
         this.advisor = null;
-        this.event("已清空外部建议，AI 恢复自主决策。");
+        this.addCommanderLog({
+          source: label,
+          kind,
+          decision: "clear",
+          observation: meta.observation || "已清空当前指挥指令，执行者恢复自主推进。",
+          text: "",
+        });
+        this.event("已清空指挥指令，AI 恢复自主决策。");
       } else {
         this.save();
       }
       return this.advisor;
     }
-    const label = String(source || "console").replace(/\s+/g, " ").trim().slice(0, 40) || "console";
     this.advisor = {
       text: clean,
       source: label,
+      kind,
       updatedAt: Date.now(),
       seq: (this.advisor?.seq || 0) + 1,
     };
-    this.event("更新外部建议（" + label + "）：" + clean);
+    this.addCommanderLog({
+      source: label,
+      kind,
+      decision: "advise",
+      observation: meta.observation || "",
+      text: clean,
+      elapsedMs: meta.elapsedMs,
+    });
+    this.event("更新指挥指令（" + label + "）：" + clean);
     return this.advisor;
   }
   save() {
@@ -113,12 +181,101 @@ export class Store {
           goal: this.goal,
           advisor: this.advisor,
           usage: this.usage,
+          commanderUsage: this.commanderUsage,
+          commanderLogs: this.commanderLogs.slice(-120),
           updatedAt: Date.now(),
         },
         null,
         2,
       ),
     );
+  }
+  configureModels({ executor, commander } = {}) {
+    if (executor) {
+      if (["running", "preparing", "pausing"].includes(this.status)) {
+        throw new Error("请先暂停游戏，再修改执行者模型配置。");
+      }
+      const prev = this.settings.executor || {};
+      const provider = VALID_PROVIDERS.includes(executor.provider)
+        ? executor.provider
+        : prev.provider || "deepseek";
+      const preset = PROVIDER_PRESETS[provider];
+      const baseUrl = String(executor.baseUrl ?? preset.baseUrl).trim().replace(/\/+$/, "");
+      const model = String(executor.model ?? preset.defaultExecutorModel).trim();
+      if (!baseUrl) throw new Error("请填写执行者 API 接口地址（Base URL）。");
+      if (!model) throw new Error("请填写执行者模型名称。");
+      this.settings.executor = { provider, baseUrl, model };
+      this.settings.model = model;
+      this.modelProvider = provider === "bailian" ? "bailian" : "official";
+    }
+    if (commander) {
+      const prev = this.settings.commander || {};
+      const mode = ["off", "builtin", "external"].includes(commander.mode)
+        ? commander.mode
+        : prev.mode || "off";
+      const intervalSeconds = Number(commander.intervalSeconds ?? prev.intervalSeconds ?? 180);
+      if (!Number.isFinite(intervalSeconds) || intervalSeconds < 30 || intervalSeconds > 1800) {
+        throw new Error("指挥者巡检间隔可设为 30–1800 秒（0.5–30 分钟）。");
+      }
+      const provider = VALID_PROVIDERS.includes(commander.provider)
+        ? commander.provider
+        : prev.provider || "gemini";
+      const preset = PROVIDER_PRESETS[provider];
+      const baseUrl = String(commander.baseUrl ?? prev.baseUrl ?? preset.baseUrl).trim().replace(/\/+$/, "");
+      const model = String(commander.model ?? prev.model ?? preset.defaultCommanderModel).trim();
+      if (mode === "builtin") {
+        if (!baseUrl) throw new Error("内置指挥者需要填写接口地址（Base URL）。");
+        if (!model) throw new Error("内置指挥者需要填写模型名称。");
+      }
+      this.settings.commander = {
+        mode,
+        intervalSeconds: Math.round(intervalSeconds),
+        provider,
+        baseUrl: baseUrl || preset.baseUrl,
+        model: model || preset.defaultCommanderModel,
+        godView: commander.godView !== undefined ? Boolean(commander.godView) : prev.godView !== false,
+      };
+    }
+    saveSettings(this.settings);
+    this.save();
+  }
+  modelOverview() {
+    const exCfg = normalizeRoleConfig(this.settings.executor, "executor");
+    const exCred = resolveRoleCredential("executor", exCfg.provider);
+    const cmRaw = this.settings.commander || {};
+    const cmMode = ["off", "builtin", "external"].includes(cmRaw.mode) ? cmRaw.mode : "off";
+    const cmCfg = normalizeRoleConfig(cmRaw, "commander");
+    const cmCred = resolveRoleCredential("commander", cmCfg.provider);
+    const commanderNoCost = cmMode !== "builtin" || !cmCred.hasKey;
+    return {
+      executor: {
+        provider: exCfg.provider,
+        label: exCfg.label,
+        protocol: exCfg.protocol,
+        baseUrl: exCfg.baseUrl,
+        model: exCfg.model,
+        supportsBalance: isOfficialDeepSeek(exCfg),
+        hasKey: exCred.hasKey,
+        keySource: exCred.source,
+        keyMask: exCred.mask,
+      },
+      commander: {
+        mode: cmMode,
+        intervalSeconds: Math.max(30, Math.min(1800, Number(cmRaw.intervalSeconds) || 180)),
+        godView: cmRaw.godView !== false,
+        provider: cmCfg.provider,
+        label: cmCfg.label,
+        protocol: cmCfg.protocol,
+        baseUrl: cmCfg.baseUrl,
+        model: cmCfg.model,
+        supportsBalance: cmMode === "builtin" && isOfficialDeepSeek(cmCfg) && cmCred.hasKey,
+        noCost: commanderNoCost,
+        hasKey: cmCred.hasKey,
+        keySource: cmCred.source,
+        keyMask: cmCred.mask,
+      },
+      presets: PROVIDER_PRESETS,
+    };
   }
   configure(patch) {
     if (["running","preparing","pausing"].includes(this.status))
@@ -154,6 +311,13 @@ export class Store {
           }
         : null,
       balanceError: this.balanceError,
+      commanderBalance: this.commanderBalance,
+      commanderBalanceError: this.commanderBalanceError,
+      commanderStatus: this.commanderStatus,
+      commanderLastInspectAt: this.commanderLastInspectAt,
+      commanderLogs: this.commanderLogs,
+      commanderUsage: this.commanderUsage,
+      models: this.modelOverview(),
       modelProvider: this.modelProvider,
       advisor: this.advisor,
       goal: this.goal,
