@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DATA, FIXED_NOTE, readSettings, saveSettings } from "./config.mjs";
+import { DATA, DEFAULTS, FIXED_NOTE, readSettings, saveSettings } from "./config.mjs";
 import {SetupState} from './setup-state.mjs';
 import {SUPPORTED_VERSIONS,validateWorldId} from './versions.mjs';
 import {
@@ -13,7 +13,7 @@ import {
 export class Store {
   constructor({ persist = true } = {}) {
     this.persist = persist;
-    this.settings = readSettings();
+    this.settings = persist ? readSettings() : structuredClone(DEFAULTS);
     this.status = "idle";
     this.setup=new SetupState();this.environment=null;
     this.reason = "";

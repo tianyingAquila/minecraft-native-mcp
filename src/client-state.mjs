@@ -49,6 +49,7 @@ export function summarizeClient(
       situation: {
         gameMode: self.gameMode,
         dimension: self.dimension,
+        ...(Number.isFinite(self.worldTime ?? self.timeOfDay) ? { worldTime: self.worldTime ?? self.timeOfDay } : {}),
         vitals: {
           health: self.health,
           food: self.food,

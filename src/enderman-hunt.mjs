@@ -102,11 +102,11 @@ export async function huntEnderman(
   const startPearls = countItem(startInv, ENDER_PEARL);
   const deadline = now() + seconds * 1000;
 
-  // Step 1: Check for nearby loaded Enderman.
-  const findEndermen = async (r = radius) => {
+  // Step 1: Check for nearby loaded Enderman on a reachable elevation.
+  const findEndermen = async (r = radius, refY = initial.y) => {
     const res = await call('perception.entities', { radius: Math.min(64, r), kinds: [] });
     return (res.entities || [])
-      .filter(e => e.type === ENDERMAN)
+      .filter(e => e.type === ENDERMAN && Math.abs((e.y ?? refY) - refY) <= 8)
       .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999));
   };
 
@@ -214,6 +214,7 @@ export async function huntEnderman(
   let attacks = 0;
   let lastAggroUuid = null;
   let lastAggroAt = 0;
+  let lastCombatAt = now();
 
   // Step 3: Stay centered under the 2-high canopy, pull Endermen by eye contact, melee safely, and collect pearls.
   while (now() < deadline) {
@@ -236,6 +237,22 @@ export async function huntEnderman(
         totalPearls,
         targetPearls,
         ...(canopyNote ? { note: canopyNote } : {}),
+      };
+    }
+
+    if (now() - lastCombatAt >= 28000) {
+      return {
+        status: 'interrupted',
+        reason: 'unreachable_enderman',
+        anchor,
+        canopyBuilt,
+        canopyBlocks,
+        killedEndermen,
+        attacks,
+        pearlsGained,
+        totalPearls,
+        targetPearls,
+        message: '28秒内未能拉到末影人近身交战（可能隔墙/洞穴/地形高低差），提前结束以便换点或改用猪灵交易。',
       };
     }
 
@@ -299,11 +316,12 @@ export async function huntEnderman(
 
     const { entities = [] } = await call('perception.entities', { radius: Math.min(48, radius), kinds: [] });
     const nearbyEndermen = entities
-      .filter(e => e.type === ENDERMAN)
+      .filter(e => e.type === ENDERMAN && Math.abs((e.y ?? state.y) - state.y) <= 8)
       .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999));
 
     // Collect nearby Ender Pearl drops if no Enderman is right next to us (<= 5 blocks).
     const closeThreat = nearbyEndermen.find(e => (e.distance ?? 99) <= 5);
+    if (closeThreat) lastCombatAt = now();
     const pearlDrop = entities
       .filter(e => e.item?.id === ENDER_PEARL && Math.abs(e.y - state.y) <= 2.5 && (e.distance ?? 99) <= 10)
       .sort((a, b) => (a.distance ?? 99) - (b.distance ?? 99))[0];
@@ -334,6 +352,7 @@ export async function huntEnderman(
     const dist = Math.hypot(state.x - target.x, state.y - target.y, state.z - target.z);
 
     if (dist <= 4.3) {
+      lastCombatAt = now();
       // Ensure weapon is held before swinging.
       const held = stacks(inv).find(i => i.slot === inv.selectedSlot);
       if (!weapon.held && held?.id !== weapon.id) {
@@ -342,16 +361,20 @@ export async function huntEnderman(
       }
       try {
         const hit = await call('fish.attack', { uuid: target.uuid });
-        if (hit?.attacked) attacks++;
+        if (hit?.attacked) {
+          attacks++;
+          lastCombatAt = now();
+        }
         if (hit?.deathObserved) {
           killedEndermen++;
+          lastCombatAt = now();
           await sleep(300);
           continue;
         }
       } catch (err) {
         signal?.throwIfAborted();
       }
-      await sleep(520);
+      await sleep(420);
       continue;
     }
 

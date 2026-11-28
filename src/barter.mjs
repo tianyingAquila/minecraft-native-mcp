@@ -6,6 +6,7 @@ const stacks=inventory=>[...(inventory.hotbar||[]),...(inventory.main||[])];
 const count=(inventory,id)=>stacks(inventory).filter(i=>i.id===id).reduce((n,i)=>n+i.count,0);
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
 const buildingBlocks=['cobblestone','cobbled_deepslate','netherrack','dirt','stone','andesite','diorite','granite'];
+export const hasGoldArmor=inventory=>Array.isArray(inventory?.armor)&&inventory.armor.some(a=>/golden_(boots|helmet|chestplate|leggings)/.test(String(a?.id||a?.name||a||'')));
 
 // Inventory baselines and observed drops are separate, as in MIT Mine AI MCP's
 // barter and hunt/drop-accounting actions. A vanished item is never a receipt.
@@ -18,14 +19,17 @@ export async function barterPiglins(args,{call,signal,now=Date.now,sleep=ms=>del
  if(!initial.onGround||initial.inLava||initial.inWater||initial.health<=8)throw Error('先站到稳定、干燥的地面并恢复生命，再开始交易。');
  if(count(inventory,'minecraft:gold_ingot')<1)throw Error('背包没有金锭；金粒、金块、金装备不会按本工具交换。');
  if(36-stacks(inventory).length<2)throw Error('交易前请至少留出两个背包空格。');
- let scene=await query(),piglin=scene.entities.find(e=>e.uuid===args.uuid&&e.type==='minecraft:piglin'&&(e.health??1)>0&&!e.baby&&e.mainhand!=='minecraft:crossbow');
- if(!args.uuid)piglin=scene.entities.filter(e=>e.type==='minecraft:piglin'&&(e.health??1)>0&&!e.baby&&e.mainhand!=='minecraft:crossbow'&&e.offhand!=='minecraft:gold_ingot'&&e.distance<=12).sort((a,b)=>a.distance-b.distance)[0];
- if(!piglin)throw Error('附近没有可用的成年近战猪灵；持弩猪灵保持中立，不作为高台交易对象。先用locate_resource找近战猪灵并走近。');
- if(piglin.offhand==='minecraft:gold_ingot')throw Error('该猪灵正在处理已有金锭，等这笔交换结束后再开始。');
- const block=stacks(inventory).find(i=>buildingBlocks.includes(i.id.replace('minecraft:',''))&&i.count>=2);
- if(!block)throw Error('搭交易高台需要同一格至少两个普通建筑方块。');
+ const wearingGold=hasGoldArmor(inventory);
+ const validPiglin=e=>e.type==='minecraft:piglin'&&(e.health??1)>0&&!e.baby&&(wearingGold||e.mainhand!=='minecraft:crossbow');
+ let scene=await query(),piglin=scene.entities.find(e=>e.uuid===args.uuid&&validPiglin(e));
+ if(!args.uuid)piglin=scene.entities.filter(e=>validPiglin(e)&&e.offhand!=='minecraft:gold_ingot'&&e.distance<=(wearingGold?16:12)).sort((a,b)=>a.distance-b.distance)[0]
+  ||(wearingGold?scene.entities.filter(e=>validPiglin(e)&&e.distance<=16).sort((a,b)=>a.distance-b.distance)[0]:null);
+ if(!piglin)throw Error(wearingGold?'附近16格内没有可用的成年猪灵，请先用locate_resource找猪灵并走近。':'附近没有可用的成年近战猪灵；持弩猪灵保持中立，不作为高台交易对象。先用locate_resource找近战猪灵并走近。');
+ if(!wearingGold&&piglin.offhand==='minecraft:gold_ingot')throw Error('该猪灵正在处理已有金锭，等这笔交换结束后再开始。');
+ const block=wearingGold?null:stacks(inventory).find(i=>buildingBlocks.includes(i.id.replace('minecraft:',''))&&i.count>=2);
+ if(!wearingGold&&!block)throw Error('搭交易高台需要同一格至少两个普通建筑方块。');
  const before=count(inventory,id),observed=new Map(),baseline=new Set(scene.entities.map(e=>e.uuid));
- const receipt={status:'interrupted',item:id,requested:wanted,inventoryBefore:before,inventoryAfter:before,gained:0,goldBudget,goldOffers:0,goldSpent:0,piglin:piglin.uuid,towerBlocks:0,observedDrops:[],elapsedMs:0};
+ const receipt={status:'interrupted',mode:wearingGold?'gold_armor_flat':'tower',item:id,requested:wanted,inventoryBefore:before,inventoryAfter:before,gained:0,goldBudget,goldOffers:0,goldSpent:0,piglin:piglin.uuid,towerBlocks:0,observedDrops:[],elapsedMs:0};
  let floor=initial,platform=null,stoppedReason;
  const finish=async reason=>{
   const after=await call('player.getInventory');receipt.inventoryAfter=count(after,id);receipt.gained=Math.max(0,receipt.inventoryAfter-before);
@@ -38,11 +42,100 @@ export async function barterPiglins(args,{call,signal,now=Date.now,sleep=ms=>del
   if(self.dimension!==initial.dimension||self.health<=8||self.inLava)throw Object.assign(Error('交易因维度变化、岩浆或生命降至危险线而中断；已花金锭不会重投。'),{code:'BARTER_DANGER',playerState:{x:self.x,y:self.y,z:self.z,health:self.health,inLava:self.inLava,dimension:self.dimension}});
   return self;
  };
- const observe=entities=>{
-  for(const e of entities)if(e.item&&!baseline.has(e.uuid)&&e.item!=='minecraft:gold_ingot'&&distance(e,platform||floor)<10)observed.set(e.uuid,{uuid:e.uuid,item:e.item,count:e.count,position:{x:e.x,y:e.y,z:e.z},state:'observed_item'});
+ const observe=(entities,anchor)=>{
+  const ref=anchor||platform||floor;
+  for(const e of entities)if(e.item&&!baseline.has(e.uuid)&&e.item!=='minecraft:gold_ingot'&&distance(e,ref)<12)observed.set(e.uuid,{uuid:e.uuid,item:e.item,count:e.count,position:{x:e.x,y:e.y,z:e.z},state:'observed_item'});
+ };
+ const walkNear=async(targetPos,reach,maxMs)=>{
+  const progress={};
+  await call('fish.navigate',{x:targetPos.x,y:targetPos.y,z:targetPos.z,reach});
+  const until=Math.min(deadline,now()+maxMs);
+  while(now()<until){const self=await ensure(),remaining=distance(self,targetPos);advance(progress,remaining,{now:now()});if(remaining<=reach+0.6||now()-progress.bestAt>4500)break;await sleep(180);}
+  await call('fish.cancel');
+ };
+ const collectObservedDrops=async(anchor)=>{
+  scene=await query();observe(scene.entities,anchor);
+  const drops=scene.entities.filter(e=>e.item&&e.item!=='minecraft:gold_ingot'&&observed.has(e.uuid)).sort((a,b)=>Number(b.item===id)-Number(a.item===id)||(a.distance??99)-(b.distance??99));
+  for(const drop of drops.slice(0,12)){
+   if(now()>deadline)break;
+   const selfNow=await ensure();
+   if(stacks(await call('player.getInventory')).length>=36)break;
+   if(distance(selfNow,drop)>1.2){
+    await call('fish.navigate',{x:drop.x,y:drop.y,z:drop.z,reach:.5});
+    const until=now()+Math.min(2500,Math.max(0,deadline-now()));
+    while(now()<until){const s=await ensure();if(distance(s,drop)<1.2)break;await sleep(150);}
+    await call('fish.cancel');
+   }
+   await sleep(180);
+  }
  };
  try {
   await call('fish.cancel');await call('screen.close');
+  if(wearingGold){
+   // Gold-armor flat-ground mode: Piglins are neutral, so barter directly without building a tower.
+   if(piglin.distance>4.5)await walkNear(piglin,3.2,10000);
+   let currentPiglin=piglin;
+   for(let offer=0;offer<goldBudget&&now()<deadline-4000;offer++){
+    let self=await ensure();scene=await query();observe(scene.entities,self);
+    let target=scene.entities.find(e=>e.uuid===currentPiglin.uuid&&validPiglin(e));
+    if(!target||distance(target,self)>14){
+     target=scene.entities.filter(e=>validPiglin(e)&&distance(e,self)<=16).sort((a,b)=>distance(a,self)-distance(b,self))[0]||null;
+     if(target){currentPiglin=target;receipt.piglin=target.uuid;}
+    }
+    if(!target){stoppedReason='piglin_no_longer_loaded';break;}
+    if(distance(target,self)>4.8){
+     await walkNear(target,3.2,5000);
+     self=await ensure();scene=await query();observe(scene.entities,self);
+     target=scene.entities.find(e=>e.uuid===target.uuid&&validPiglin(e));
+     if(!target||distance(target,self)>6.5){stoppedReason='piglin_moved_out_of_range';break;}
+    }
+    // If Piglin is still admiring a previous gold ingot, wait briefly for it to finish.
+    if(target.offhand==='minecraft:gold_ingot'){
+     const busyUntil=Math.min(deadline-4000,now()+7500);
+     while(now()<busyUntil){
+      await sleep(300);self=await ensure();scene=await query();observe(scene.entities,self);
+      target=scene.entities.find(e=>e.uuid===target.uuid&&validPiglin(e));
+      if(!target||target.offhand!=='minecraft:gold_ingot')break;
+     }
+     if(!target||target.offhand==='minecraft:gold_ingot'){stoppedReason='piglin_still_processing_previous_offer';break;}
+    }
+    const inv=await call('player.getInventory'),gold=stacks(inv).find(i=>i.id==='minecraft:gold_ingot');
+    if(!gold)break;
+    const goldBefore=count(inv,'minecraft:gold_ingot');
+    await call('fish.equip',{slot:gold.slot,hotbarSlot:7});
+    await call('fish.offerGold',{x:target.x,y:target.y+1.4,z:target.z});receipt.goldOffers++;
+    await sleep(220);
+    const spent=goldBefore-count(await call('player.getInventory'),'minecraft:gold_ingot');
+    if(spent!==1)return finish('gold_offer_not_confirmed');
+    receipt.goldSpent++;
+    const prior=new Map([...observed].map(([uuid,drop])=>[uuid,drop.count]));
+    const waitUntil=Math.min(deadline-3000,now()+13000);
+    let accepted=false,produced=false;
+    while(now()<waitUntil){
+     self=await ensure();scene=await query();observe(scene.entities,self);
+     const recipient=scene.entities.find(e=>e.uuid===target.uuid);
+     const anyAdmiring=scene.entities.find(e=>validPiglin(e)&&e.offhand==='minecraft:gold_ingot'&&distance(e,self)<=10);
+     accepted ||= recipient?.offhand==='minecraft:gold_ingot'||Boolean(anyAdmiring);
+     const carried=await call('player.getInventory');
+     produced ||= scene.entities.some(drop=>observed.has(drop.uuid)&&drop.count>(prior.get(drop.uuid)??0))
+      ||stacks(carried).some(i=>i.id!=='minecraft:gold_ingot'&&count(carried,i.id)>count(inv,i.id));
+     if(accepted&&(!recipient||recipient.offhand!=='minecraft:gold_ingot')&&produced)break;
+     if(!accepted&&produced)break;
+     await sleep(300);
+    }
+    // Collect any newly dropped barter items immediately on flat ground.
+    await collectObservedDrops(await ensure());
+    if(count(await call('player.getInventory'),id)-before>=wanted)return finish('requested_items_collected');
+    if(!accepted&&!produced){
+     stoppedReason='gold_recipient_not_confirmed';
+     receipt.lastTarget=scene.entities.find(e=>e.uuid===target.uuid)||null;
+     receipt.unclaimedGold=scene.entities.filter(e=>e.item==='minecraft:gold_ingot').slice(0,3);
+     break;
+    }
+   }
+   await collectObservedDrops(await ensure());
+   return finish(stoppedReason??(receipt.goldSpent>=goldBudget?'gold_budget_exhausted':'time_or_available_gold_exhausted'));
+  }
   if(piglin.distance>5.5){
    const progress={};
    await call('fish.navigate',{x:piglin.x,y:piglin.y,z:piglin.z,reach:4.5});

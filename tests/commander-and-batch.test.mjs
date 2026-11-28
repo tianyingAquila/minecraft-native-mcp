@@ -15,6 +15,7 @@ import { Store } from "../src/state.mjs";
 import { isFurnaceFuel } from "../src/cook.mjs";
 import { farmBlazeSpawner } from "../src/blaze-farm.mjs";
 import { buildCanopyPlan, huntEnderman } from "../src/enderman-hunt.mjs";
+import { barterPiglins, hasGoldArmor } from "../src/barter.mjs";
 import { ClientActions, describeToolsForCommander } from "../src/client-actions.mjs";
 
 test("dropItemsSafe 支持批量 slots 与 items 一次挖坑全部丢完，且兼容旧单格参数", async () => {
@@ -568,4 +569,115 @@ test("huntEnderman 自动搭 2 格高 3x3 伞盖、对视拉仇恨击杀末影�
   assert.equal(res.killedEndermen, 1);
   assert.equal(res.pearlsGained, 1);
   assert.equal(lookedAtEyes, true);
+
+  // Unreachable Enderman triggers 28s early exit instead of burning 150s
+  let simTime2 = 3_000_000;
+  const stuckRes = await huntEnderman(
+    { targetPearls: 2, seconds: 120, buildCanopy: false },
+    {
+      call: async (method) => {
+        if (method === "player.getState") {
+          return { x: 0, y: 64, z: 0, health: 20, food: 20, dimension: "minecraft:overworld", inLava: false };
+        }
+        if (method === "player.getInventory") {
+          return { selectedSlot: 0, hotbar: [{ slot: 0, id: "minecraft:iron_sword", count: 1 }], main: [] };
+        }
+        if (method === "perception.entities") {
+          return {
+            entities: [
+              { uuid: "44444444-4444-4444-4444-444444444444", type: "minecraft:enderman", x: 18, y: 64, z: 0, distance: 18 },
+            ],
+          };
+        }
+        return {};
+      },
+      now: () => simTime2,
+      sleep: async (ms) => {
+        simTime2 += ms;
+      },
+    },
+  );
+  assert.equal(stuckRes.status, "interrupted");
+  assert.equal(stuckRes.reason, "unreachable_enderman");
+  assert.ok(simTime2 - 3_000_000 < 35000);
+});
+
+test("barterPiglins 穿金装备时自动走平地直换模式（支持持弩猪灵、免搭台、原地捡珍珠）", async () => {
+  assert.equal(hasGoldArmor({ armor: [{ id: "minecraft:golden_boots" }] }), true);
+  assert.equal(hasGoldArmor({ armor: [{ id: "minecraft:iron_chestplate" }] }), false);
+
+  let clock = 0;
+  let gold = 4;
+  let pearls = 0;
+  let offers = 0;
+  let offhand = "minecraft:air";
+  let ticksAfterOffer = 0;
+  let dropPicked = false;
+  let placedTower = 0;
+  const piglin = {
+    uuid: "55555555-5555-5555-5555-555555555555",
+    type: "minecraft:piglin",
+    x: 2.5,
+    y: 74,
+    z: 0.5,
+    distance: 2.5,
+    baby: false,
+    health: 16,
+    mainhand: "minecraft:crossbow",
+  };
+
+  const call = async (method) => {
+    if (method === "player.getState") {
+      return { x: 0.5, y: 74, z: 0.5, dimension: "minecraft:the_nether", onGround: true, health: 20, inLava: false, inWater: false };
+    }
+    if (method === "player.getInventory") {
+      return {
+        selectedSlot: 0,
+        hotbar: [
+          ...(gold > 0 ? [{ slot: 0, id: "minecraft:gold_ingot", count: gold }] : []),
+          ...(pearls > 0 ? [{ slot: 1, id: "minecraft:ender_pearl", count: pearls }] : []),
+        ],
+        main: [],
+        armor: [{ id: "minecraft:golden_boots" }],
+      };
+    }
+    if (method === "fish.placeBlock") placedTower++;
+    if (method === "fish.offerGold") {
+      offers++;
+      gold--;
+      offhand = "minecraft:gold_ingot";
+      ticksAfterOffer = 0;
+      dropPicked = false;
+    }
+    if (method === "fish.navigate") {
+      if (offers > 0 && !dropPicked) {
+        pearls += 3;
+        dropPicked = true;
+      }
+    }
+    return {};
+  };
+
+  const query = async () => {
+    if (offers > 0 && ++ticksAfterOffer > 1) offhand = "minecraft:air";
+    return {
+      entities: [
+        { ...piglin, offhand },
+        ...(offers > 0 && ticksAfterOffer > 1 && !dropPicked
+          ? [{ uuid: `pearl-${offers}`, item: "minecraft:ender_pearl", count: 3, x: 2.2, y: 74, z: 0.5, distance: 1.8 }]
+          : []),
+      ],
+    };
+  };
+
+  const res = await barterPiglins(
+    { item: "ender_pearl", count: 3, goldBudget: 4, seconds: 60 },
+    { call, query, now: () => clock, sleep: async (ms) => { clock += ms; } },
+  );
+  assert.equal(res.mode, "gold_armor_flat");
+  assert.equal(res.towerBlocks, 0);
+  assert.equal(placedTower, 0);
+  assert.equal(res.status, "succeeded");
+  assert.equal(res.gained, 3);
+  assert.equal(res.goldSpent, 1);
 });

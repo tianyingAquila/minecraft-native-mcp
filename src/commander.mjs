@@ -366,6 +366,8 @@ export class Commander {
         onGround: snap?.position?.onGround ?? null,
         inWater: snap?.position?.inWater ?? null,
         biome: snap?.spatial?.environment?.biome?.name || null,
+        timeOfDay: Number.isFinite(snap?.worldTime) ? snap.worldTime % 24000 : null,
+        isNight: Number.isFinite(snap?.worldTime) ? (snap.worldTime % 24000) >= 13000 && (snap.worldTime % 24000) <= 23000 : null,
       },
       inventory: invSummary,
       executorMemory: {

@@ -595,7 +595,18 @@ export class Agent {
       catch(e){const cancelled=this.controller.signal.aborted||e.name==='AbortError';if(spoken){if(!cancelled)this.store.say(failureCommentary({message:e.message}),name);this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result:{state:cancelled?'cancelled':'failed',result:e.message,evidence:e.gameEvidence},at:Date.now()};}this.recordRecentAction(name,args,cancelled?'cancelled':'failed',Date.now()-started,e.message);this.store.event('游戏结果：'+name+(cancelled?' cancelled':' failed'));throw e;}
       finally {this.currentAction = null; this.store.performance.actionMs=Date.now()-started;this.store.performance.action=name;}
       if(spoken)this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result,at:Date.now()};
-      this.recordRecentAction(name,args,result?.state||'unknown',Date.now()-started,result?.result?.reason||result?.message||'');
+      const rObj = result?.result || {};
+      const metricBits = [
+        rObj.reason || result?.message || '',
+        rObj.mode ? `mode=${rObj.mode}` : '',
+        Number.isFinite(rObj.rodsGained) ? `rods+${rObj.rodsGained}/${rObj.totalRods ?? '?'}` : '',
+        Number.isFinite(rObj.recoveries) && rObj.recoveries > 0 ? `recoveries=${rObj.recoveries}` : '',
+        Number.isFinite(rObj.pearlsGained) ? `pearls+${rObj.pearlsGained}/${rObj.totalPearls ?? '?'}` : '',
+        Number.isFinite(rObj.killedEndermen) ? `kills=${rObj.killedEndermen}` : '',
+        Number.isFinite(rObj.goldSpent) ? `gold-${rObj.goldSpent} gained+${rObj.gained ?? 0}` : '',
+        Number.isFinite(rObj.completedSteps) ? `steps=${rObj.completedSteps}` : '',
+      ].filter(Boolean).join(' | ');
+      this.recordRecentAction(name,args,result?.state||'unknown',Date.now()-started,metricBits);
       if(result.state==='failed'&&spoken)this.store.say(failureCommentary(result),name);
       if (name === "goal_add" && args.activate && args.title)
         this.store.goal = String(args.title).slice(0, 100);
