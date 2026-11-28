@@ -6,7 +6,7 @@ const stationType = {
   'minecraft:smoker': 'minecraft:smoking',
 };
 const fuelTiers = [
-  id => id === 'minecraft:coal' || id === 'minecraft:charcoal' || id === 'minecraft:coal_block' || id === 'minecraft:blaze_rod',
+  id => id === 'minecraft:coal' || id === 'minecraft:charcoal' || id === 'minecraft:coal_block',
   id => id.endsWith('_planks'),
   id => /_(log|wood|stem|hyphae)$/.test(id),
   id => ['minecraft:stick', 'minecraft:bamboo', 'minecraft:crafting_table', 'minecraft:chest', 'minecraft:barrel', 'minecraft:ladder', 'minecraft:scaffolding', 'minecraft:wooden_pickaxe', 'minecraft:wooden_axe', 'minecraft:wooden_shovel', 'minecraft:wooden_sword', 'minecraft:wooden_hoe'].includes(id),

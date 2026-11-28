@@ -92,6 +92,7 @@ export class Agent {
     this.reactedEvent = null;
     this.seenDiscoveries=new Set();
     this.recentActionLog = [];
+    this.currentAction = null;
     this.idleRounds=0;this.waitStreak=0;this.forceAction=false;this.recoveryNote=null;
   }
   executorProfile() {
@@ -583,13 +584,16 @@ export class Agent {
       this.store.say(spoken,name);
       this.store.event("游戏动作：" + name);
       const started=Date.now();
+      let compactArgs = '';
+      try { compactArgs = JSON.stringify(args || {}).slice(0, 140); } catch {}
+      this.currentAction = { name, args: compactArgs, startedAt: started };
       let result;
       try { result = await this.mcp.execute(name, args, {
         signal: this.controller.signal,
         remainingMs: () => this.store.remaining(),
       }); }
       catch(e){const cancelled=this.controller.signal.aborted||e.name==='AbortError';if(spoken){if(!cancelled)this.store.say(failureCommentary({message:e.message}),name);this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result:{state:cancelled?'cancelled':'failed',result:e.message,evidence:e.gameEvidence},at:Date.now()};}this.recordRecentAction(name,args,cancelled?'cancelled':'failed',Date.now()-started,e.message);this.store.event('游戏结果：'+name+(cancelled?' cancelled':' failed'));throw e;}
-      finally {this.store.performance.actionMs=Date.now()-started;this.store.performance.action=name;}
+      finally {this.currentAction = null; this.store.performance.actionMs=Date.now()-started;this.store.performance.action=name;}
       if(spoken)this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result,at:Date.now()};
       this.recordRecentAction(name,args,result?.state||'unknown',Date.now()-started,result?.result?.reason||result?.message||'');
       if(result.state==='failed'&&spoken)this.store.say(failureCommentary(result),name);

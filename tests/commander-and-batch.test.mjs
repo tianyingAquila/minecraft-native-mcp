@@ -12,6 +12,10 @@ import {
 } from "../src/llm.mjs";
 import { Commander, parseCommanderDecision } from "../src/commander.mjs";
 import { Store } from "../src/state.mjs";
+import { isFurnaceFuel } from "../src/cook.mjs";
+import { farmBlazeSpawner } from "../src/blaze-farm.mjs";
+import { buildCanopyPlan, huntEnderman } from "../src/enderman-hunt.mjs";
+import { ClientActions, describeToolsForCommander } from "../src/client-actions.mjs";
 
 test("dropItemsSafe 支持批量 slots 与 items 一次挖坑全部丢完，且兼容旧单格参数", async () => {
   const hotbar = [
@@ -311,10 +315,16 @@ test("Commander 正确区分 silent / advise、维护滚动日志，外部/未�
   assert.equal(extBal.noCost, true);
   assert.match(extBal.label, /无消耗/);
 
-  // Build brief works without key for external agent
+  // Build brief works without key for external agent and includes full toolCatalog & workflowOverview
+  runtime.agent.currentAction = { name: "dig_to_position", args: '{"x":10,"y":60,"z":10}', startedAt: Date.now() - 4000 };
   const brief = await commander.buildBrief({ includeGodView: false });
   assert.equal(brief.executorMemory.notes, "已有铁镐");
   assert.equal(brief.recentActions.length, 1);
+  assert.equal(brief.currentAction.name, "dig_to_position");
+  assert.match(brief.worldRules, /生命回复/);
+  assert.match(brief.workflowOverview, /hunt_enderman/);
+  assert.ok(Array.isArray(brief.toolCatalog) && brief.toolCatalog.some((t) => t.name === "hunt_enderman"));
+  assert.ok(brief.toolCatalog.some((t) => t.name === "equip_item" && t.params.includes("offhand?")));
 
   // Builtin mode with mocked credential
   store.settings.commander.mode = "builtin";
@@ -345,4 +355,217 @@ test("Commander 正确区分 silent / advise、维护滚动日志，外部/未�
   assert.equal(store.advisor.text, "先回地表砍半组原木再一次性下矿。");
   assert.equal(store.commanderUsage.adviseCount, 1);
   assert.equal(store.commanderLogs.at(-1).decision, "advise");
+});
+
+test("cook 燃料不再自动消耗烈焰棒，equip_item 支持副手装盾", async () => {
+  assert.equal(isFurnaceFuel("minecraft:blaze_rod"), false);
+  assert.equal(isFurnaceFuel("blaze_rod"), false);
+  assert.equal(isFurnaceFuel("minecraft:coal"), true);
+  assert.equal(isFurnaceFuel("minecraft:spruce_planks"), true);
+
+  let offhand = null;
+  const clicks = [];
+  const actions = new ClientActions({
+    bridge: {
+      call: async (method, args = {}) => {
+        if (method === "screen.close") return {};
+        if (method === "player.getInventory") {
+          return {
+            selectedSlot: 0,
+            hotbar: offhand ? [] : [{ slot: 7, id: "minecraft:shield", count: 1 }],
+            main: [],
+            offhand,
+          };
+        }
+        if (method === "container.click") {
+          clicks.push(args);
+          if (args.slot === 45) offhand = { id: "minecraft:shield", count: 1 };
+          return {};
+        }
+        return {};
+      },
+    },
+  });
+  const res = await actions.custom("equip_item", { slot: 7, offhand: true }, new AbortController().signal);
+  assert.equal(res.offhand, true);
+  assert.equal(res.item, "minecraft:shield");
+  assert.ok(clicks.some((c) => c.slot === 43 && c.mode === "pickup"));
+  assert.ok(clicks.some((c) => c.slot === 45 && c.mode === "pickup"));
+  assert.ok(describeToolsForCommander().some((t) => t.name === "hunt_enderman"));
+});
+
+test("farmBlazeSpawner 低血时自动后撤搭掩体回血后再续刷，不再原地暴毙", async () => {
+  let hp = 18;
+  let rods = 0;
+  let fightCalls = 0;
+  let placedCover = 0;
+  let simTime = 1_000_000;
+  const call = async (method, args = {}) => {
+    if (method === "fish.cancel" || method === "screen.close" || method === "fish.navigate") return {};
+    if (method === "player.getState") {
+      return { x: -245, y: 58, z: -233, health: hp, food: 18, dimension: "minecraft:the_nether", inLava: false };
+    }
+    if (method === "player.getInventory") {
+      return {
+        selectedSlot: 0,
+        hotbar: [
+          { slot: 0, id: "minecraft:iron_sword", count: 1 },
+          { slot: 1, id: "minecraft:netherrack", count: 32 },
+          ...(rods ? [{ slot: 2, id: "minecraft:blaze_rod", count: rods }] : []),
+        ],
+        main: [],
+      };
+    }
+    if (method === "fish.probeBlocks") {
+      return {
+        blocks: (args.positions || []).map((p) => ({
+          ...p,
+          loaded: true,
+          air: false,
+          id: p.x === -249 && p.y === 58 && p.z === -233 ? "minecraft:spawner" : "minecraft:nether_bricks",
+        })),
+      };
+    }
+    if (method === "perception.entities") {
+      return {
+        entities: [
+          { uuid: "11111111-1111-1111-1111-111111111111", type: "minecraft:blaze", x: -248, y: 58, z: -233, distance: 3 },
+        ],
+      };
+    }
+    return {};
+  };
+
+  const res = await farmBlazeSpawner(
+    { x: -249, y: 58, z: -233, targetRods: 2, seconds: 60 },
+    {
+      call,
+      now: () => simTime,
+      sleep: async (ms) => {
+        simTime += ms;
+        if (hp < 18) hp = Math.min(20, hp + 3);
+      },
+      place: async () => {
+        placedCover++;
+      },
+      fight: async () => {
+        fightCalls++;
+        if (fightCalls === 1) {
+          hp = 8;
+          rods = 1;
+          return { status: "interrupted", reason: "player_danger", deathObserved: false };
+        }
+        rods = 2;
+        return { status: "succeeded", reason: "target_defeated", deathObserved: true };
+      },
+    },
+  );
+  assert.equal(res.status, "succeeded");
+  assert.equal(res.rodsGained, 2);
+  assert.equal(res.recoveries, 1);
+  assert.ok(placedCover >= 2);
+});
+
+test("huntEnderman 自动搭 2 格高 3x3 伞盖、对视拉仇恨击杀末影人并拾取末影珍珠", async () => {
+  const plan = buildCanopyPlan({ x: 10, y: 64, z: 20 });
+  assert.equal(plan.filter((c) => c.role === "roof").length, 9);
+  assert.ok(plan.filter((c) => c.role === "roof").every((c) => c.y === 66));
+
+  let pearls = 0;
+  let endermanAlive = true;
+  let endermanDist = 14;
+  let pearlDropped = false;
+  let lookedAtEyes = false;
+  let placed = new Set();
+  let simTime = 2_000_000;
+
+  const call = async (method, args = {}) => {
+    if (method === "fish.cancel" || method === "screen.close" || method === "fish.equip") return {};
+    if (method === "fish.navigate") {
+      if (pearlDropped) {
+        pearls = 1;
+        pearlDropped = false;
+      }
+      return {};
+    }
+    if (method === "fish.lookAt") {
+      if (args.y >= 66) {
+        lookedAtEyes = true;
+        endermanDist = 3.0;
+      }
+      return {};
+    }
+    if (method === "fish.attack") {
+      endermanAlive = false;
+      pearlDropped = true;
+      return { attacked: true, deathObserved: true };
+    }
+    if (method === "player.getState") {
+      return { x: 10.5, y: 64, z: 20.5, health: 20, food: 20, dimension: "minecraft:the_nether", inLava: false };
+    }
+    if (method === "player.getInventory") {
+      return {
+        selectedSlot: 0,
+        hotbar: [
+          { slot: 0, id: "minecraft:iron_sword", count: 1 },
+          { slot: 1, id: "minecraft:cobblestone", count: 32 },
+          ...(pearls ? [{ slot: 2, id: "minecraft:ender_pearl", count: pearls }] : []),
+        ],
+        main: [],
+      };
+    }
+    if (method === "fish.probeBlocks") {
+      return {
+        blocks: (args.positions || []).map((p) => {
+          const key = `${p.x},${p.y},${p.z}`;
+          return { ...p, loaded: true, air: !placed.has(key) };
+        }),
+      };
+    }
+    if (method === "perception.entities") {
+      const entities = [];
+      if (endermanAlive) {
+        entities.push({
+          uuid: "22222222-2222-2222-2222-222222222222",
+          type: "minecraft:enderman",
+          x: 10.5 + endermanDist,
+          y: 64,
+          z: 20.5,
+          distance: endermanDist,
+        });
+      }
+      if (pearlDropped) {
+        entities.push({
+          uuid: "33333333-3333-3333-3333-333333333333",
+          type: "minecraft:item",
+          item: { id: "minecraft:ender_pearl", count: 1 },
+          x: 12.5,
+          y: 64,
+          z: 20.5,
+          distance: 2.0,
+        });
+      }
+      return { entities };
+    }
+    return {};
+  };
+
+  const res = await huntEnderman(
+    { targetPearls: 1, seconds: 60 },
+    {
+      call,
+      now: () => simTime,
+      sleep: async (ms) => {
+        simTime += ms;
+      },
+      place: async (pos) => {
+        placed.add(`${pos.x},${pos.y},${pos.z}`);
+      },
+    },
+  );
+  assert.equal(res.status, "succeeded");
+  assert.equal(res.canopyBuilt, true);
+  assert.equal(res.killedEndermen, 1);
+  assert.equal(res.pearlsGained, 1);
+  assert.equal(lookedAtEyes, true);
 });

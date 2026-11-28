@@ -84,6 +84,86 @@ async function moveNear(call, target, reach, deadline, signal, sleep, now = Date
   }
 }
 
+async function retreatAndRecover({call, place, eat, spawner, openDir, deadline, signal, sleep, now}) {
+  await call('fish.cancel').catch(() => {});
+  const s0 = await call('player.getState');
+  if (s0.dimension !== 'minecraft:the_nether' || s0.inLava) {
+    return {recovered: false, state: s0};
+  }
+  const startHp = s0.health;
+  // Choose retreat direction away from nearest blaze or away from spawner along openDir.
+  let awayDx = ({east: 1, west: -1, south: 0, north: 0}[openDir]) || 1;
+  let awayDz = ({east: 0, west: 0, south: 1, north: -1}[openDir]) || 0;
+  try {
+    const nearby = (await call('perception.entities', {radius: 16, kinds: []})).entities || [];
+    const threat = nearby
+      .filter(e => e.type === 'minecraft:blaze')
+      .sort((a, b) => (a.distance ?? 99) - (b.distance ?? 99))[0];
+    if (threat) {
+      const dx = s0.x - threat.x;
+      const dz = s0.z - threat.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.2) {
+        awayDx = dx / len;
+        awayDz = dz / len;
+      }
+    }
+  } catch {}
+
+  const retreatSpot = {
+    x: Math.floor(s0.x + awayDx * 8),
+    y: Math.floor(s0.y),
+    z: Math.floor(s0.z + awayDz * 8),
+  };
+  await moveNear(call, retreatSpot, 2.5, Math.min(deadline, now() + 3500), signal, sleep, now).catch(() => {});
+
+  // Best-effort 2-block-high cover pillar between player and spawner/blaze line of fire.
+  if (place) {
+    const afterMove = await call('player.getState');
+    const blockStack = pickBuildingBlock(await call('player.getInventory'));
+    if (blockStack) {
+      const toThreatX = (spawner.x + 0.5) - afterMove.x;
+      const toThreatZ = (spawner.z + 0.5) - afterMove.z;
+      const stepX = Math.abs(toThreatX) >= Math.abs(toThreatZ) ? (toThreatX >= 0 ? 1 : -1) : 0;
+      const stepZ = stepX === 0 ? (toThreatZ >= 0 ? 1 : -1) : 0;
+      const px = Math.floor(afterMove.x) + stepX;
+      const py = Math.floor(afterMove.y);
+      const pz = Math.floor(afterMove.z) + stepZ;
+      for (const dy of [0, 1]) {
+        try {
+          await place({x: px, y: py + dy, z: pz, item: blockStack.id});
+        } catch {}
+      }
+    }
+  }
+
+  if (eat) {
+    const sEat = await call('player.getState');
+    if ((sEat.food ?? 20) <= 16) {
+      try { await eat(); } catch {}
+    }
+  }
+
+  // Wait safely behind cover for Regeneration I / food regen to restore health.
+  const healUntil = Math.min(deadline - 2000, now() + 10000);
+  let last = await call('player.getState');
+  while (now() < healUntil) {
+    signal?.throwIfAborted();
+    last = await call('player.getState');
+    if (last.dimension !== 'minecraft:the_nether' || last.inLava) {
+      return {recovered: false, state: last};
+    }
+    if (last.health >= 15) {
+      return {recovered: true, state: last};
+    }
+    if (last.health <= 4.5 && last.health < startHp - 1) {
+      return {recovered: false, state: last};
+    }
+    await sleep(600);
+  }
+  return {recovered: last.health >= 13.5, state: last};
+}
+
 export async function farmBlazeSpawner(
   args = {},
   {
@@ -229,6 +309,7 @@ export async function farmBlazeSpawner(
   // Phase 2: Stay within 16 blocks of spawner, kill blazes, and collect blaze rods.
   const holdOffset = {east: [4, 0], west: [-4, 0], south: [0, 4], north: [0, -4]}[openDir];
   const holdSpot = {x: spawner.x + holdOffset[0], y: spawner.y, z: spawner.z + holdOffset[1]};
+  let recoveries = 0;
 
   while (now() < deadline) {
     signal?.throwIfAborted();
@@ -245,13 +326,14 @@ export async function farmBlazeSpawner(
         enclosedBlocks,
         alreadyEnclosed,
         killedBlazes,
+        recoveries,
         rodsGained,
         totalRods,
         targetRods,
         ...(encloseNote ? {note: encloseNote} : {}),
       };
     }
-    if (state.dimension !== 'minecraft:the_nether' || state.health <= 10 || state.inLava) {
+    if (state.dimension !== 'minecraft:the_nether' || state.inLava) {
       return {
         status: 'interrupted',
         reason: 'player_danger',
@@ -260,6 +342,28 @@ export async function farmBlazeSpawner(
         enclosedBlocks,
         alreadyEnclosed,
         killedBlazes,
+        recoveries,
+        rodsGained,
+        totalRods,
+        targetRods,
+        ...(encloseNote ? {note: encloseNote} : {}),
+      };
+    }
+    if (state.health <= 11) {
+      if (recoveries < 4 && now() + 8000 < deadline) {
+        const rec = await retreatAndRecover({call, place, eat, spawner, openDir, deadline, signal, sleep, now});
+        recoveries++;
+        if (rec.recovered) continue;
+      }
+      return {
+        status: 'interrupted',
+        reason: 'player_danger',
+        spawner,
+        openSide: openDir,
+        enclosedBlocks,
+        alreadyEnclosed,
+        killedBlazes,
+        recoveries,
         rodsGained,
         totalRods,
         targetRods,
@@ -288,7 +392,12 @@ export async function farmBlazeSpawner(
       try {
         const res = await fight({uuid: blaze.uuid, weapon: 'auto', loot: 'blaze_rod', seconds: remSec});
         if (res?.deathObserved) killedBlazes++;
-        if (res?.reason === 'player_danger' || res?.reason === 'weapon_nearly_broken' || res?.reason === 'weapon_changed_or_broken') {
+        if (res?.reason === 'player_danger') {
+          if (recoveries < 4 && now() + 8000 < deadline) {
+            const rec = await retreatAndRecover({call, place, eat, spawner, openDir, deadline, signal, sleep, now});
+            recoveries++;
+            if (rec.recovered) continue;
+          }
           const invNow = await call('player.getInventory');
           const curTotal = countItem(invNow, BLAZE_ROD);
           return {
@@ -299,6 +408,24 @@ export async function farmBlazeSpawner(
             enclosedBlocks,
             alreadyEnclosed,
             killedBlazes,
+            recoveries,
+            rodsGained: Math.max(0, curTotal - startRods),
+            totalRods: curTotal,
+            targetRods,
+          };
+        }
+        if (res?.reason === 'weapon_nearly_broken' || res?.reason === 'weapon_changed_or_broken') {
+          const invNow = await call('player.getInventory');
+          const curTotal = countItem(invNow, BLAZE_ROD);
+          return {
+            status: 'interrupted',
+            reason: res.reason,
+            spawner,
+            openSide: openDir,
+            enclosedBlocks,
+            alreadyEnclosed,
+            killedBlazes,
+            recoveries,
             rodsGained: Math.max(0, curTotal - startRods),
             totalRods: curTotal,
             targetRods,
@@ -309,7 +436,7 @@ export async function farmBlazeSpawner(
         if (/没有可用的剑或斧/.test(err.message)) {
           const invNow = await call('player.getInventory');
           const curTotal = countItem(invNow, BLAZE_ROD);
-          return {status: 'interrupted', reason: 'no_weapon', spawner, openSide: openDir, enclosedBlocks, alreadyEnclosed, killedBlazes, rodsGained: Math.max(0, curTotal - startRods), totalRods: curTotal, targetRods, message: err.message};
+          return {status: 'interrupted', reason: 'no_weapon', spawner, openSide: openDir, enclosedBlocks, alreadyEnclosed, killedBlazes, recoveries, rodsGained: Math.max(0, curTotal - startRods), totalRods: curTotal, targetRods, message: err.message};
         }
       }
       continue;
@@ -333,6 +460,7 @@ export async function farmBlazeSpawner(
     enclosedBlocks,
     alreadyEnclosed,
     killedBlazes,
+    recoveries,
     rodsGained,
     totalRods,
     targetRods,

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ROOT } from "./config.mjs";
 import { assistanceQuery } from "./assistance.mjs";
+import { describeToolsForCommander } from "./client-actions.mjs";
 import {
   completeChat,
   fetchOfficialDeepSeekBalance,
@@ -310,6 +311,10 @@ export class Commander {
         const gold = await safeAssist("gold_ore", { radius: 48 });
         if (gold?.found) resources.nearestNetherGold = { pos: gold.position, veinSize: gold.veinSize };
       }
+      if (has("ender_pearl") + has("ender_eye") < 12) {
+        const em = await safeAssist("enderman", { radius: 160 });
+        if (em?.found) resources.nearestEnderman = { pos: em.position, count: em.count || 1 };
+      }
     }
 
     this.scanCache = { key: cacheKey, at: Date.now(), data: resources };
@@ -329,6 +334,16 @@ export class Commander {
       time: new Date(e.at).toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }),
       text: e.text,
     }));
+    const runningAct = this.runtime.agent?.currentAction;
+    const currentAction = runningAct
+      ? {
+          name: runningAct.name,
+          args: runningAct.args,
+          elapsedSec: Math.max(0, Math.round((Date.now() - runningAct.startedAt) / 1000)),
+        }
+      : null;
+    const liveTools = typeof this.runtime.mcp?.tools === "function" ? this.runtime.mcp.tools() : [];
+    const toolCatalog = describeToolsForCommander(liveTools);
 
     const brief = {
       generatedAt: new Date().toISOString(),
@@ -338,6 +353,11 @@ export class Commander {
       goal: this.store.goal,
       deaths: this.store.deaths,
       activeAdvisor: this.store.advisor || null,
+      currentAction,
+      worldRules:
+        "死亡不掉落(keepInventory)、永久生命回复I、抗性提升I、永久夜视I；普通持弩猪灵对玩家中立，近战猪灵未穿金装备时敌对；主世界/下界/末地常规生存机制生效。",
+      workflowOverview:
+        "主线通关路线：食物+原木+铁工具/护甲/盾(equip_item offhand:true)+水桶 → locate_resource(diamond_ore)+dig_to_position采3钻做钻镐 → make_obsidian采10黑曜石 → build_nether_portal+cross_portal进下界 → 穿金装备防猪灵 → locate_resource(nether_fortress→blaze_spawner)+farm_blaze_spawner刷齐7+烈焰棒 → 凑齐12+末影珍珠（下界诡异森林/主世界夜晚用hunt_enderman搭2格伞盖安全刷末影人，或有金锭时用barter_piglins猪灵交易）→ 合末影之眼回主世界 → locate_resource(stronghold→end_portal)+dig_to_position到达 → activate_end_portal进末地 → break_end_crystal拆水晶 → fight_dragon击杀末影龙。",
       player: {
         dimension: snap?.dimension || this.store.position?.dimension || "unknown",
         position: roundPos(snap?.position || this.store.position),
@@ -355,6 +375,7 @@ export class Commander {
       recentActions,
       recentEvents,
       recentCommanderLogs: (this.store.commanderLogs || []).slice(-6),
+      toolCatalog,
     };
 
     if (includeGodView) {

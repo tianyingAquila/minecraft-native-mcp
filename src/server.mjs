@@ -88,8 +88,14 @@ const server = http.createServer(async (req, res) => {
       } else if (decision === "advise") {
         const text = String(value.text || value.instruction || "").trim();
         if (!text) return json(res, 400, { error: "decision=advise 时必须提供 text 或 instruction。" });
+        runtime.store.commanderUsage.calls++;
+        runtime.store.commanderUsage.adviseCount++;
+        runtime.store.commanderLastInspectAt = Date.now();
         runtime.store.setAdvisor(text, source, { observation, kind });
       } else {
+        runtime.store.commanderUsage.calls++;
+        runtime.store.commanderUsage.silentCount++;
+        runtime.store.commanderLastInspectAt = Date.now();
         runtime.store.addCommanderLog({
           source,
           kind,
@@ -97,7 +103,6 @@ const server = http.createServer(async (req, res) => {
           observation: observation || "巡检完毕，当前推进正常，保持沉默不打扰。",
           text: "",
         });
-        runtime.store.commanderLastInspectAt = Date.now();
       }
       return json(res, 200, {
         ok: true,

@@ -27,6 +27,7 @@ import {pillar,breakCrystal} from './end-build.mjs';
 import {returnToSurface} from './surface.mjs';
 import {makeObsidian} from './obsidian.mjs';
 import {farmBlazeSpawner} from './blaze-farm.mjs';
+import {huntEnderman} from './enderman-hunt.mjs';
 import {dropItemsSafe} from './drop.mjs';
 import {digToPosition} from './dig-to.mjs';
 const ALLOWED = new Set([
@@ -97,7 +98,8 @@ const CUSTOM = [
   {name:'dig_to_position',description:'安全定点挖掘并到达指定三维坐标(x,y,z)。自动规划阶梯/平道与之字形上下路线并绕开岩浆、水与空洞，适合直接挖向locate_resource查到的铁矿、钻石矿、黑曜石、岩浆池、刷怪笼或传送门坐标；设mineTarget:true可在抵达后自动开采整条相连矿脉并拾取产物。',inputSchema:schema({...xyz,mineTarget:{type:'boolean'},reach:{type:'integer',minimum:1,maximum:4},seconds:{type:'integer',minimum:15,maximum:150}},['x','y','z'])},
   {name:'return_to_surface',description:'在主世界地下洞穴或矿道一键安全返回地表露天处。程序自动检查头顶是否已露天，未露天则自动选择避开水/岩浆的安全方向连续向上挖阶梯（自动垫台阶）直到见天或达到上限，避免手工算负坐标卡死。',inputSchema:schema({maxHeight:{type:'integer',minimum:4,maximum:120},seconds:{type:'integer',minimum:15,maximum:150},direction:{type:'string',enum:['auto','north','south','east','west']}})},
   {name:'make_obsidian',description:'安全浇灌岩浆并开采黑曜石（需先拥有钻石镐或下界合金镐；若附近只有岩浆则需水桶）。自动避开或浇水防掉烧，逐块挖取并确认背包增量。默认采集10块（足够建造地狱门）。',inputSchema:schema({count:{type:'integer',minimum:1,maximum:20},radius:{type:'integer',minimum:3,maximum:16},x:{type:'number'},y:{type:'number'},z:{type:'number'},seconds:{type:'integer',minimum:20,maximum:240}})},
-  {name:'farm_blaze_spawner',description:'针对下界烈焰人刷怪笼（可省略x/y/z自动查找64格内刷怪笼），先自动用背包防火方块给刷怪笼封顶围笼（防止烈焰人飞天打不到），再在激活范围内守候击杀烈焰人并拾取烈焰棒，直到达到目标数量或超时。',inputSchema:schema({x:{type:'number'},y:{type:'number'},z:{type:'number'},targetRods:{type:'integer',minimum:1,maximum:24},seconds:{type:'integer',minimum:20,maximum:180},encloseOnly:{type:'boolean'}})},
+  {name:'farm_blaze_spawner',description:'针对下界烈焰人刷怪笼（可省略x/y/z自动查找64格内刷怪笼），先自动用背包防火方块给刷怪笼封顶围笼（防止烈焰人飞天打不到），再在激活范围内守候击杀烈焰人并拾取烈焰棒；低血时会自动尝试后撤搭掩体回血后再续刷，直到达到目标数量或超时。',inputSchema:schema({x:{type:'number'},y:{type:'number'},z:{type:'number'},targetRods:{type:'integer',minimum:1,maximum:24},seconds:{type:'integer',minimum:20,maximum:180},encloseOnly:{type:'boolean'}})},
+  {name:'hunt_enderman',description:'用速通经典的“两格高 3×3 安全伞盖”安全刷末影人并拾取末影珍珠（主世界夜晚、下界诡异森林或末地均可用）。自动寻找附近末影人、在头顶搭 2 格高掩体（末影人进不来但可近战砍到）、对视拉仇恨挥剑击杀并捡取 ender_pearl，低血时在伞盖下自动安全回血，确认背包珍珠增量。',inputSchema:schema({targetPearls:{type:'integer',minimum:1,maximum:16},seconds:{type:'integer',minimum:20,maximum:180},radius:{type:'integer',minimum:16,maximum:64},weapon:{type:'string'},buildCanopy:{type:'boolean'}})},
   {name:'barter_piglins',description:'地狱中选择会靠近的成年近战猪灵，用背包方块搭两格高台，向塔下逐枚投已有金锭并等待交换，下来捡产物。持弩猪灵不参与。只以背包新增量确认；预算/时限到或危险时返回部分结果。开始前留两空槽、至少两块普通建筑块。',inputSchema:schema({item:{type:'string'},count:{type:'integer',minimum:1,maximum:64},goldBudget:{type:'integer',minimum:1,maximum:64},seconds:{type:'integer',minimum:15,maximum:180},uuid:{type:'string'}},['item','count','goldBudget'])},
   {name:'inspect_space',description:'刷新以角色为中心16格、上下12格的空间简报，并读取北上东右的多高度ASCII切片。平时每轮已自动给空间摘要；遇到复杂洞穴、分岔、跨层或不清楚如何绕行时按需调用，非截图、不转头。仅射线可见表面与保守地面连通估计，?不等于墙；候选通路不保证可直接走到。',inputSchema:schema()},
   {name:'dig_tunnel',description:'连续开凿一小段1格宽、2格高矿道并实际走入，每次1–12格、最多90秒。direction为绝对方位north/south/east/west；slope为level水平、down每格下降一级、up每格上升一级（自行清理头顶并跳上台阶）。模型决定方向、长度与继续时机；程序逐格真实检查、挖掘和前进，不逐格请求模型。遇到水/岩浆、敌人、受伤、断崖、落沙、工具将坏、卡住或未加载时提前停止，结果包含实际推进格数和中断原因。用于普通实心地面的阶梯出入，不用于游泳、垂直井或自动找钻石；矿石批量采集用collect_blocks，单格精确清障用mine_block。',inputSchema:schema({direction:{type:'string',enum:['north','south','east','west']},length:{type:'integer',minimum:1,maximum:12},slope:{type:'string',enum:['level','down','up']}},['direction','length'])},
@@ -146,11 +148,12 @@ const CUSTOM = [
   },
   {
     name: "equip_item",
-    description: "将指定背包格物品装备到手中或穿上防具。只使用实际已有物品。",
+    description: "将指定背包格物品装备到主手、副手（offhand:true，如盾牌）或穿上防具（armor:true）。只使用实际已有物品。",
     inputSchema: schema(
       {
         slot: { type: "integer", minimum: 0, maximum: 35 },
         armor: { type: "boolean" },
+        offhand: { type: "boolean" },
       },
       ["slot"],
     ),
@@ -162,7 +165,7 @@ const CUSTOM = [
   },
   {
     name: 'cook_batch',
-    description: '在可够到的熔炉、烟熏炉或高炉里加工1–12份指定原料，自动使用已有煤、木炭、木板、原木、木棍或烈焰棒等燃料，等待实际产出并取回背包。遇危险、无燃料或阻塞时返回实际所得；已装入的原料留在炉内。item为输入物品。',
+    description: '在可够到的熔炉、烟熏炉或高炉里加工1–12份指定原料，自动使用已有煤、木炭、木板、原木或木棍等燃料（不会自动消耗烈焰棒），等待实际产出并取回背包。遇危险、无燃料或阻塞时返回实际所得；已装入的原料留在炉内。item为输入物品。',
     inputSchema: schema({...xyz,item:{type:'string'},count:{type:'integer',minimum:1,maximum:12}},['x','y','z','item','count']),
   },
   {
@@ -228,6 +231,34 @@ const CUSTOM = [
 const PASSIVE_NAV_AVOID_HOSTILES = /(?:^|:)(?:zombified_piglin|enderman|piglin|iron_golem|wolf|bee)$/;
 export function filterNavGuardEntities(entities) {
   return (entities || []).filter(e => !PASSIVE_NAV_AVOID_HOSTILES.test(String(e?.type || '')));
+}
+
+export function describeToolsForCommander(liveTools = []) {
+  const source = Array.isArray(liveTools) && liveTools.length
+    ? liveTools.map(t => ({
+        name: t?.function?.name || t?.name,
+        description: t?.function?.description || t?.description || '',
+        inputSchema: t?.function?.parameters || t?.inputSchema || {},
+      }))
+    : CUSTOM;
+  const seen = new Set();
+  const catalog = [];
+  for (const spec of source) {
+    if (!spec?.name || seen.has(spec.name)) continue;
+    seen.add(spec.name);
+    const props = spec.inputSchema?.properties || {};
+    const req = new Set(spec.inputSchema?.required || []);
+    const params = Object.keys(props)
+      .filter(k => !['say', 'reaction'].includes(k))
+      .map(k => (req.has(k) ? k : `${k}?`))
+      .join(', ');
+    catalog.push({
+      name: spec.name,
+      params,
+      desc: String(spec.description || '').replace(/\s+/g, ' ').trim().slice(0, 110),
+    });
+  }
+  return catalog;
 }
 
 export class ClientActions {
@@ -638,6 +669,13 @@ export class ClientActions {
       fight: fightArgs => fightEntity(fightArgs, {call, signal}),
       eat: () => this.custom('eat_food', {}, signal),
     });
+    if(name==='hunt_enderman')return huntEnderman(args,{
+      call,
+      signal,
+      place: position => this.custom('place_block_at', position, signal),
+      locate: locArgs => locateResource(locArgs, {call, signal}),
+      eat: () => this.custom('eat_food', {}, signal),
+    });
     if(name==='barter_piglins')return barterPiglins(args,{call,signal});
     if(name==='build_nether_portal')return buildNetherPortal(args,{call,signal,place:position=>this.custom('place_block_at',position,signal)});
     if(name==='cross_portal')return crossPortal(args,{call,signal});
@@ -745,9 +783,28 @@ export class ClientActions {
     if (name === "equip_item") {
       if (!Number.isInteger(args.slot) || args.slot < 0 || args.slot > 35)
         throw new Error("背包格必须为0–35。");
+      const menuSlot = args.slot < 9 ? args.slot + 36 : args.slot;
+      if (args.offhand) {
+        await call("screen.close").catch(() => {});
+        const before = await call("player.getInventory");
+        const wanted = [...before.hotbar, ...before.main].find(i => i.slot === args.slot);
+        if (!wanted) throw new Error("指定背包格没有物品，请先刷新背包。");
+        const hadOffhand = Boolean(before.offhand?.id && before.offhand.id !== "minecraft:air" && (before.offhand.count ?? 1) > 0);
+        await call("container.click", { slot: menuSlot, button: 0, mode: "pickup" });
+        await call("container.click", { slot: 45, button: 0, mode: "pickup" });
+        if (hadOffhand) {
+          await call("container.click", { slot: menuSlot, button: 0, mode: "pickup" });
+        }
+        await delay(150, undefined, { signal });
+        const after = await call("player.getInventory");
+        if (after.offhand?.id !== wanted.id) {
+          throw new Error("副手装备未能确认，请刷新背包后重试。");
+        }
+        return { offhand: true, item: after.offhand.id, count: after.offhand.count ?? wanted.count };
+      }
       if (args.armor)
         return call("container.click", {
-          slot: args.slot < 9 ? args.slot + 36 : args.slot,
+          slot: menuSlot,
           button: 0,
           mode: "quick_move",
         });
