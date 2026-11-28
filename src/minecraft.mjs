@@ -5,6 +5,43 @@ import { ROOT, DATA } from "./config.mjs";
 import {readPrepared,gameWorldName,versionEntry} from './versions.mjs';
 import {worldInfo} from './worlds.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Piglin bartering ender_pearl weight override inside the world datapack (fish-rules).
+// Vanilla 1.21 weight is 10 out of 459 (~2.18%). Weight 61 out of 510 yields ~12.0%.
+// Change back to 10 (or remove piglin_bartering.json from the world datapack) for pure vanilla rates.
+export const PIGLIN_ENDER_PEARL_WEIGHT = 61;
+
+export function buildPiglinBarterLootTable(pearlWeight = PIGLIN_ENDER_PEARL_WEIGHT) {
+  return {
+    type: "minecraft:barter",
+    pools: [
+      {
+        bonus_rolls: 0.0,
+        entries: [
+          { type: "minecraft:item", functions: [{ function: "minecraft:enchant_randomly", options: "minecraft:soul_speed" }], name: "minecraft:book", weight: 5 },
+          { type: "minecraft:item", functions: [{ function: "minecraft:enchant_randomly", options: "minecraft:soul_speed" }], name: "minecraft:iron_boots", weight: 8 },
+          { type: "minecraft:item", functions: [{ function: "minecraft:set_potion", id: "minecraft:fire_resistance" }], name: "minecraft:potion", weight: 8 },
+          { type: "minecraft:item", functions: [{ function: "minecraft:set_potion", id: "minecraft:fire_resistance" }], name: "minecraft:splash_potion", weight: 8 },
+          { type: "minecraft:item", functions: [{ function: "minecraft:set_potion", id: "minecraft:water" }], name: "minecraft:potion", weight: 10 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 36.0, min: 10.0 }, function: "minecraft:set_count" }], name: "minecraft:iron_nugget", weight: 10 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 4.0, min: 2.0 }, function: "minecraft:set_count" }], name: "minecraft:ender_pearl", weight: pearlWeight },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 9.0, min: 3.0 }, function: "minecraft:set_count" }], name: "minecraft:string", weight: 20 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 12.0, min: 5.0 }, function: "minecraft:set_count" }], name: "minecraft:quartz", weight: 20 },
+          { type: "minecraft:item", name: "minecraft:obsidian", weight: 40 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 3.0, min: 1.0 }, function: "minecraft:set_count" }], name: "minecraft:crying_obsidian", weight: 40 },
+          { type: "minecraft:item", name: "minecraft:fire_charge", weight: 40 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 4.0, min: 2.0 }, function: "minecraft:set_count" }], name: "minecraft:leather", weight: 40 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 8.0, min: 2.0 }, function: "minecraft:set_count" }], name: "minecraft:soul_sand", weight: 40 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 8.0, min: 2.0 }, function: "minecraft:set_count" }], name: "minecraft:nether_brick", weight: 40 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 12.0, min: 6.0 }, function: "minecraft:set_count" }], name: "minecraft:spectral_arrow", weight: 40 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 16.0, min: 8.0 }, function: "minecraft:set_count" }], name: "minecraft:gravel", weight: 40 },
+          { type: "minecraft:item", functions: [{ add: false, count: { type: "minecraft:uniform", max: 16.0, min: 8.0 }, function: "minecraft:set_count" }], name: "minecraft:blackstone", weight: 40 },
+        ],
+        rolls: 1.0,
+      },
+    ],
+    random_sequence: "minecraft:gameplay/piglin_bartering",
+  };
+}
 export async function stopChildTree(child) {
   if (!child || child.exitCode !== null) return;
   if (process.platform === "win32") {
@@ -89,6 +126,10 @@ export function createWorldFiles(worldDir, settings) {
   write(
     "data/fish/function/effects.mcfunction",
     'execute as @a[name=DeepSeekFish] unless data entity @s active_effects[{id:"minecraft:regeneration"}] run effect give @s minecraft:regeneration infinite 0 true\nexecute as @a[name=DeepSeekFish] unless data entity @s active_effects[{id:"minecraft:resistance"}] run effect give @s minecraft:resistance infinite 0 true\nexecute as @a[name=DeepSeekFish] unless data entity @s active_effects[{id:"minecraft:night_vision"}] run effect give @s minecraft:night_vision infinite 0 true\n',
+  );
+  write(
+    "data/minecraft/loot_table/gameplay/piglin_bartering.json",
+    JSON.stringify(buildPiglinBarterLootTable(), null, 2) + "\n",
   );
 }
 export class Minecraft {

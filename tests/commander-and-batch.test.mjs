@@ -17,6 +17,10 @@ import { farmBlazeSpawner } from "../src/blaze-farm.mjs";
 import { buildCanopyPlan, huntEnderman } from "../src/enderman-hunt.mjs";
 import { barterPiglins, hasGoldArmor } from "../src/barter.mjs";
 import { ClientActions, describeToolsForCommander } from "../src/client-actions.mjs";
+import { buildPiglinBarterLootTable, createWorldFiles, PIGLIN_ENDER_PEARL_WEIGHT } from "../src/minecraft.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 test("dropItemsSafe 支持批量 slots 与 items 一次挖坑全部丢完，且兼容旧单格参数", async () => {
   const hotbar = [
@@ -680,4 +684,103 @@ test("barterPiglins 穿金装备时自动走平地直换模式（支持持弩猪
   assert.equal(res.status, "succeeded");
   assert.equal(res.gained, 3);
   assert.equal(res.goldSpent, 1);
+});
+
+test("barterPiglins 平地模式过滤不同高度层(>3.5格)猪灵并在连续2次未收金后拉黑该猪灵", async () => {
+  let clock = 1000;
+  let gold = 5;
+  let offers = 0;
+  const failCache = new Map();
+  const baseCall = async (method) => {
+    if (method === "player.getState") {
+      return { x: 0.5, y: 93, z: 0.5, dimension: "minecraft:the_nether", onGround: true, health: 20, inLava: false, inWater: false };
+    }
+    if (method === "player.getInventory") {
+      return {
+        selectedSlot: 0,
+        hotbar: [{ slot: 0, id: "minecraft:gold_ingot", count: gold }],
+        main: [],
+        armor: [{ id: "minecraft:golden_boots" }],
+      };
+    }
+    if (method === "fish.offerGold") {
+      offers++;
+      gold--;
+    }
+    return {};
+  };
+
+  // 1) Piglin 6 blocks above (Y=99 vs Y=93) must be rejected before throwing any gold
+  await assert.rejects(
+    barterPiglins(
+      { item: "ender_pearl", count: 2, goldBudget: 4, seconds: 60 },
+      {
+        call: baseCall,
+        query: async () => ({
+          entities: [
+            { uuid: "66666666-6666-6666-6666-666666666666", type: "minecraft:piglin", x: 1, y: 99, z: 0.5, distance: 6.1, baby: false, health: 16 },
+          ],
+        }),
+        now: () => clock,
+        sleep: async (ms) => { clock += ms; },
+        failCache,
+      },
+    ),
+    /同高度层/,
+  );
+  assert.equal(offers, 0);
+
+  // 2) Same-floor piglin that ignores 2 offers gets blacklisted on the 3rd call
+  const stubbornPiglin = {
+    uuid: "77777777-7777-7777-7777-777777777777",
+    type: "minecraft:piglin",
+    x: 2.5,
+    y: 93,
+    z: 0.5,
+    distance: 2,
+    baby: false,
+    health: 16,
+    offhand: "minecraft:air",
+  };
+  const r1 = await barterPiglins(
+    { item: "ender_pearl", count: 2, goldBudget: 1, seconds: 30 },
+    { call: baseCall, query: async () => ({ entities: [stubbornPiglin] }), now: () => clock, sleep: async (ms) => { clock += ms; }, failCache },
+  );
+  assert.equal(r1.reason, "gold_recipient_not_confirmed");
+  const r2 = await barterPiglins(
+    { item: "ender_pearl", count: 2, goldBudget: 1, seconds: 30 },
+    { call: baseCall, query: async () => ({ entities: [stubbornPiglin] }), now: () => clock, sleep: async (ms) => { clock += ms; }, failCache },
+  );
+  assert.equal(r2.reason, "gold_recipient_not_confirmed");
+  assert.equal(offers, 2);
+
+  // 3rd call within 90s must reject without wasting another gold ingot
+  await assert.rejects(
+    barterPiglins(
+      { item: "ender_pearl", count: 2, goldBudget: 1, seconds: 30 },
+      { call: baseCall, query: async () => ({ entities: [stubbornPiglin] }), now: () => clock, sleep: async (ms) => { clock += ms; }, failCache },
+    ),
+    /同高度层/,
+  );
+  assert.equal(offers, 2);
+});
+
+test("createWorldFiles 写入约12%末影珍珠概率的猪灵交易战利品表", () => {
+  const table = buildPiglinBarterLootTable();
+  const entries = table.pools[0].entries;
+  const totalWeight = entries.reduce((sum, e) => sum + e.weight, 0);
+  const pearl = entries.find((e) => e.name === "minecraft:ender_pearl");
+  assert.equal(pearl.weight, PIGLIN_ENDER_PEARL_WEIGHT);
+  assert.ok(pearl.weight / totalWeight >= 0.115 && pearl.weight / totalWeight <= 0.125);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fish-barter-loot-"));
+  try {
+    createWorldFiles(tmp, { minecraftPort: 25586, resolvedVersion: "1.21.4" });
+    const lootFile = path.join(tmp, "world", "datapacks", "fish-rules", "data", "minecraft", "loot_table", "gameplay", "piglin_bartering.json");
+    assert.equal(fs.existsSync(lootFile), true);
+    const parsed = JSON.parse(fs.readFileSync(lootFile, "utf8"));
+    assert.equal(parsed.pools[0].entries.find((e) => e.name === "minecraft:ender_pearl").weight, 61);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

@@ -357,7 +357,7 @@ export class Commander {
       worldRules:
         "死亡不掉落(keepInventory)、永久生命回复I、抗性提升I、永久夜视I；普通持弩猪灵对玩家中立，近战猪灵未穿金装备时敌对；主世界/下界/末地常规生存机制生效。",
       workflowOverview:
-        "主线通关路线：食物+原木+铁工具/护甲/盾(equip_item offhand:true)+水桶 → locate_resource(diamond_ore)+dig_to_position采3钻做钻镐 → make_obsidian采10黑曜石 → build_nether_portal+cross_portal进下界 → 穿金装备防猪灵 → locate_resource(nether_fortress→blaze_spawner)+farm_blaze_spawner刷齐7+烈焰棒 → 凑齐12+末影珍珠（下界诡异森林/主世界夜晚用hunt_enderman搭2格伞盖安全刷末影人，或有金锭时用barter_piglins猪灵交易）→ 合末影之眼回主世界 → locate_resource(stronghold→end_portal)+dig_to_position到达 → activate_end_portal进末地 → break_end_crystal拆水晶 → fight_dragon击杀末影龙。",
+        "主线通关路线：食物+原木+铁工具/护甲/盾(equip_item offhand:true)+水桶 → locate_resource(diamond_ore)+dig_to_position采3钻做钻镐 → make_obsidian采10黑曜石 → build_nether_portal+cross_portal进下界 → 穿金装备防猪灵 → locate_resource(nether_fortress→blaze_spawner)+farm_blaze_spawner刷齐7+烈焰棒 → 凑齐12+末影珍珠（穿金甲用barter_piglins平地交易，或在开阔诡异森林/主世界夜晚同层用hunt_enderman刷末影人）→ 合末影之眼回主世界 → 主世界长距离赶路（尤其前往末地要塞/末地门前）尽量备一张床（3羊毛+3木板，也可用12根线合3羊毛）→ locate_resource(stronghold→end_portal)+dig_to_position到达 → 在末地门外围安全平地用place_block_at放床并用use_block右键设定重生点（严禁在下界或末地睡床）→ activate_end_portal进末地 → break_end_crystal拆水晶 → fight_dragon击杀末影龙。",
       player: {
         dimension: snap?.dimension || this.store.position?.dimension || "unknown",
         position: roundPos(snap?.position || this.store.position),
