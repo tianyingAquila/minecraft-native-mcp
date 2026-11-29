@@ -23,6 +23,8 @@ import { digToPosition } from "../src/dig-to.mjs";
 import { ensureSmoothClientOptions } from "../src/native-client.mjs";
 import { fightEntity } from "../src/combat.mjs";
 import { activateEndPortal } from "../src/portals.mjs";
+import { sleepInBed } from "../src/sleep.mjs";
+import { filterAgentTools } from "../src/agent.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1090,4 +1092,85 @@ test("activateEndPortal 在原版要塞后墙紧贴门框+前侧石砖楼梯+两
   assert.equal(res.status, "succeeded");
   assert.equal(res.inserted, 12);
   assert.equal(eyes, 0);
+});
+
+test("sleepInBed 主世界夜晚自动放床跳过夜晚并拆床收回；白天 keep:true 仅设重生点；下界/末地拒绝且隐藏工具", async () => {
+  // 1. Dimension tool filtering hides sleep_in_bed in nether & end
+  const fakeTools = [{ function: { name: "sleep_in_bed" } }, { function: { name: "travel_to" } }];
+  assert.deepEqual(filterAgentTools(fakeTools, "minecraft:overworld").map((t) => t.function.name), ["sleep_in_bed", "travel_to"]);
+  assert.deepEqual(filterAgentTools(fakeTools, "minecraft:the_nether").map((t) => t.function.name), ["travel_to"]);
+  assert.deepEqual(filterAgentTools(fakeTools, "minecraft:the_end").map((t) => t.function.name), ["travel_to"]);
+
+  // 2. Night sleep skips to morning and recovers bed back into inventory
+  let currentTicks = 14000;
+  let hasBed = true;
+  const placedBlocks = new Map();
+  let useCount = 0;
+  const makeCall = ({ dim = "minecraft:overworld", hostiles = [] } = {}) => async (method, params = {}) => {
+    if (method === "player.getState") return { x: 10.5, y: 64, z: 10.5, dimension: dim, health: 20, onGround: true };
+    if (method === "player.getInventory") return { hotbar: hasBed ? [{ slot: 2, id: "minecraft:white_bed", count: 1 }] : [], main: [], selectedSlot: 0 };
+    if (method === "perception.entities") return { entities: hostiles };
+    if (method === "fish.probeBlocks") {
+      return {
+        blocks: params.positions.map((p) => {
+          const k = `${p.x},${p.y},${p.z}`;
+          if (placedBlocks.has(k)) return { ...p, id: placedBlocks.get(k), loaded: true, air: false, collision: true, fluid: false, fullSupport: false };
+          if (p.y <= 63) return { ...p, id: "minecraft:grass_block", loaded: true, air: false, fullSupport: true, collision: true, fluid: false, falling: false };
+          return { ...p, id: "minecraft:air", loaded: true, air: true, fullSupport: false, collision: false, fluid: false };
+        }),
+      };
+    }
+    if (method === "perception.blocks") {
+      return {
+        blocks: params.positions.map((p) => {
+          const k = `${p.x},${p.y},${p.z}`;
+          if (placedBlocks.has(k)) return { ...p, id: placedBlocks.get(k), loaded: true, air: false, hardness: 0.2, canHarvest: true };
+          return { ...p, id: "minecraft:air", loaded: true, air: true };
+        }),
+      };
+    }
+    if (method === "fish.useBlock") {
+      useCount++;
+      if (currentTicks >= 12542 && currentTicks <= 23459) currentTicks = 0; // skipped to dawn!
+      return { result: "SUCCESS" };
+    }
+    if (method === "interact.breakBlock") {
+      placedBlocks.clear();
+      hasBed = true;
+      return {};
+    }
+    return {};
+  };
+  const place = async ({ x, y, z, item }) => {
+    hasBed = false;
+    placedBlocks.set(`${x},${y},${z}`, item);
+    placedBlocks.set(`${x + 1},${y},${z}`, item);
+    return { block: item };
+  };
+  const noopSleep = async () => {};
+  const nightRes = await sleepInBed({}, { call: makeCall(), dayTime: async () => currentTicks, place, sleep: noopSleep });
+  assert.equal(nightRes.status, "succeeded");
+  assert.equal(nightRes.bedRecovered, true);
+  assert.equal(currentTicks, 0);
+  assert.equal(useCount, 1);
+
+  // 3. Daytime keep:true places bed and sets respawn point without rejecting
+  currentTicks = 6000;
+  hasBed = true;
+  placedBlocks.clear();
+  const keepRes = await sleepInBed({ keep: true }, { call: makeCall(), dayTime: async () => currentTicks, place, sleep: noopSleep });
+  assert.equal(keepRes.status, "succeeded");
+  assert.equal(keepRes.respawnSetOnly, true);
+  assert.equal(keepRes.kept, true);
+  assert.equal(hasBed, false); // kept on the ground!
+
+  // 4. Nearby hostile interrupts cleanly before placing bed
+  currentTicks = 15000;
+  hasBed = true;
+  const monsterRes = await sleepInBed({}, { call: makeCall({ hostiles: [{ kind: "hostile", type: "minecraft:zombie", uuid: "z1", distance: 5, y: 64 }] }), dayTime: async () => currentTicks, place, sleep: noopSleep });
+  assert.equal(monsterRes.status, "interrupted");
+  assert.equal(monsterRes.reason, "monsters_nearby");
+
+  // 5. Nether/End explicitly throws to prevent bed explosion
+  await assert.rejects(() => sleepInBed({}, { call: makeCall({ dim: "minecraft:the_end" }), dayTime: async () => 15000, place, sleep: noopSleep }), /主世界睡觉/);
 });

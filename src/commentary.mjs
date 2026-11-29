@@ -1,5 +1,5 @@
 const QUIET=new Set(['look_at','close_container','close_game_screen']);
-const LABELS={travel_to:'换个地方继续探索。',explore:'到前面探探路。',collect_blocks:'先收集一些材料。',craft_item:'准备做点装备。',open_container:'看看容器里有什么。',container_transfer:'整理一下需要的材料。',equip_item:'先换好装备。',eat_food:'先吃点东西。',attack_entity:'先应付眼前的敌人。',use_block:'试试这里的交互。',use_item:'用一下手里的物品。',place_block:'在这里放一块方块。',place_block_at:'在这里搭一块方块。',mine_block:'先挖开这块障碍。',drop_items:'整理一下手里的物品。',wait_for_game:'等一小会儿再继续。'};
+const LABELS={travel_to:'换个地方继续探索。',explore:'到前面探探路。',collect_blocks:'先收集一些材料。',craft_item:'准备做点装备。',open_container:'看看容器里有什么。',container_transfer:'整理一下需要的材料。',equip_item:'先换好装备。',eat_food:'先吃点东西。',attack_entity:'先应付眼前的敌人。',use_block:'试试这里的交互。',use_item:'用一下手里的物品。',place_block:'在这里放一块方块。',place_block_at:'在这里搭一块方块。',sleep_in_bed:'天黑了，先搭张床睡一觉跳过晚上。',mine_block:'先挖开这块障碍。',drop_items:'整理一下手里的物品。',wait_for_game:'等一小会儿再继续。'};
 export function shortCommentary(text){return typeof text==='string'?[...text.replace(/\s+/g,' ').trim()].slice(0,120).join(''):'';}
 export function withCommentary(tool,readOnly=false){
  if(readOnly||QUIET.has(tool.function.name))return tool;

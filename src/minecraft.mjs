@@ -145,6 +145,31 @@ export class Minecraft {
       throw new Error("Minecraft 服务端尚未运行。");
     this.child.stdin.write(text + "\n");
   }
+  // Overworld day time (0–23999) read from the dedicated server console.
+  // The client bridge does not expose world time, so night/sleep decisions
+  // rely on `time query daytime`. Cached briefly to avoid console spam.
+  async queryDayTime({ maxAgeMs = 8000, timeoutMs = 1500 } = {}) {
+    if (this.dayTimeCache && Date.now() - this.dayTimeCache.at < maxAgeMs) return this.dayTimeCache.value;
+    if (!this.child || this.child.exitCode !== null) return null;
+    if (!this.dayTimePending) {
+      this.dayTimePending = new Promise((resolve) => {
+        const listeners = (this.lineListeners ||= new Set());
+        const done = (value) => { clearTimeout(timer); listeners.delete(listener); this.dayTimePending = null; resolve(value); };
+        const listener = (line) => {
+          const match = /The time is (\d+)/.exec(line);
+          if (match) {
+            const value = Number(match[1]) % 24000;
+            this.dayTimeCache = { at: Date.now(), value };
+            done(value);
+          }
+        };
+        const timer = setTimeout(() => done(null), timeoutMs);
+        listeners.add(listener);
+        try { this.command("time query daytime"); } catch { done(null); }
+      });
+    }
+    return this.dayTimePending;
+  }
   async start({signal}={}) {
     signal?.throwIfAborted();
     if (this.child?.exitCode === null) {
@@ -208,6 +233,9 @@ export class Minecraft {
         for (const line of lines) {
           this.lines.push(line);
           this.lines = this.lines.slice(-120);
+          for (const listener of this.lineListeners || []) {
+            try { listener(line); } catch {}
+          }
           if (line.includes("Done (")) {
             clearTimeout(timeout);
             signal?.removeEventListener('abort',abort);

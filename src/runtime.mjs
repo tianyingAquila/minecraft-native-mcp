@@ -28,7 +28,11 @@ export class Runtime {
     this.minecraft = new Minecraft(this.store,{onDisconnect:()=>this.gameDisconnected('SERVER_CLOSED','游戏服务器已退出')});
     this.legacy = false;
     this.observer = new NativeClient({onDisconnect:()=>this.gameDisconnected('CLIENT_CLOSED','游戏窗口已关闭')});
-    this.mcp = new ClientActions({ store: this.store, nativeClient: this.observer });
+    this.mcp = new ClientActions({
+      store: this.store,
+      nativeClient: this.observer,
+      dayTime: (options) => this.minecraft.queryDayTime(options),
+    });
     this.vision = this.legacy
       ? null
       : new VisionDiagnostics({

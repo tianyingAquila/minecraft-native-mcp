@@ -35,8 +35,8 @@ const AGENT_OMITTED_TOOLS = new Set([
 ]);
 const DIMENSION_HIDDEN_TOOLS = {
   'minecraft:overworld': new Set(['barter_piglins', 'farm_blaze_spawner', 'break_end_crystal', 'fight_dragon']),
-  'minecraft:the_nether': new Set(['return_to_surface', 'activate_end_portal', 'break_end_crystal', 'fight_dragon']),
-  'minecraft:the_end': new Set(['return_to_surface', 'make_obsidian', 'build_nether_portal', 'barter_piglins', 'farm_blaze_spawner', 'activate_end_portal']),
+  'minecraft:the_nether': new Set(['return_to_surface', 'activate_end_portal', 'break_end_crystal', 'fight_dragon', 'sleep_in_bed']),
+  'minecraft:the_end': new Set(['return_to_surface', 'make_obsidian', 'build_nether_portal', 'barter_piglins', 'farm_blaze_spawner', 'activate_end_portal', 'sleep_in_bed']),
 };
 export function filterAgentTools(tools, dimension) {
   const dimHidden = DIMENSION_HIDDEN_TOOLS[dimension];

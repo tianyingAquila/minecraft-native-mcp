@@ -28,6 +28,7 @@ import {returnToSurface} from './surface.mjs';
 import {makeObsidian} from './obsidian.mjs';
 import {farmBlazeSpawner} from './blaze-farm.mjs';
 import {huntEnderman} from './enderman-hunt.mjs';
+import {sleepInBed, describeDayTime} from './sleep.mjs';
 import {dropItemsSafe} from './drop.mjs';
 import {digToPosition} from './dig-to.mjs';
 const ALLOWED = new Set([
@@ -104,6 +105,7 @@ const CUSTOM = [
   {name:'inspect_space',description:'刷新以角色为中心16格、上下12格的空间简报，并读取北上东右的多高度ASCII切片。平时每轮已自动给空间摘要；遇到复杂洞穴、分岔、跨层或不清楚如何绕行时按需调用，非截图、不转头。仅射线可见表面与保守地面连通估计，?不等于墙；候选通路不保证可直接走到。',inputSchema:schema()},
   {name:'dig_tunnel',description:'连续开凿一小段1格宽、2格高矿道并实际走入，每次1–12格、最多90秒。direction为绝对方位north/south/east/west；slope为level水平、down每格下降一级、up每格上升一级（自行清理头顶并跳上台阶）。模型决定方向、长度与继续时机；程序逐格真实检查、挖掘和前进，不逐格请求模型。遇到水/岩浆、敌人、受伤、断崖、落沙、工具将坏、卡住或未加载时提前停止，结果包含实际推进格数和中断原因。用于普通实心地面的阶梯出入，不用于游泳、垂直井或自动找钻石；矿石批量采集用collect_blocks，单格精确清障用mine_block。',inputSchema:schema({direction:{type:'string',enum:['north','south','east','west']},length:{type:'integer',minimum:1,maximum:12},slope:{type:'string',enum:['level','down','up']}},['direction','length'])},
   {name:'place_block_at',description:'在指定空位放置方块；x/y/z是新方块最终占据的空气或可替换格（支持替换水、岩浆、草、薄雪等），不是承托方块。可选item指定背包中方块ID自动切到手中；不传则用当前手持方块。',inputSchema:schema({...xyz,item:{type:'string'}},['x','y','z'])},
+  {name:'sleep_in_bed',description:'仅主世界夜晚可用：把背包里的床放在身旁平地、躺下跳过夜晚（夜里刷怪是长途赶路最大的死因），默认睡醒后自动拆床收回继续带走；keep:true则把床留在原地当重生点（到末地门外时用）。附近9格有怪会被拒绝，先清怪或围墙。下界/末地严禁用床。',inputSchema:schema({keep:{type:'boolean'},seconds:{type:'integer',minimum:8,maximum:30}})},
   {name:'mine_block',description:'挖开指定的单个已观察方块，例如挡路石墙。正常生存挖掘、工具和距离限制生效，不保证掉落已捡到；不要向未观察坐标盲挖。',inputSchema:schema(xyz,['x','y','z'])},
   {name:'wait_for_game',description:'只在确有短时熔炼/冷却等需要时等待1–5秒，危险时提前结束。不能连续站着等天亮或用等待逃避任务；自主模式连续两次后必须选择实际任务。',inputSchema:schema({seconds:{type:'integer',minimum:1,maximum:5}},['seconds'])},
   {name:'recover_position',description:'卡在原地或水下溺水时脱困：若处于水中或氧气不足，程序会持续按住跳跃上浮换气并尝试上岸（低血也可用）；在陆地卡住时核验附近两格安全通路并短距离挪动。',inputSchema:schema()},
@@ -262,11 +264,12 @@ export function describeToolsForCommander(liveTools = []) {
 }
 
 export class ClientActions {
-  constructor({ bridge = null, store = null, nativeClient = null } = {}) {
+  constructor({ bridge = null, store = null, nativeClient = null, dayTime = null } = {}) {
     this.kind = "native";
     this.bridge = bridge;
     this.store = store;
     this.nativeClient = nativeClient;
+    this.dayTime = dayTime;
     this.client = null;
     this.catalogue = [];
     this.active = null;
@@ -407,6 +410,15 @@ export class ClientActions {
   isReadOnly(name) {
     return READ.has(name);
   }
+  async readDayTime(options) {
+    if (typeof this.dayTime !== 'function') return null;
+    try {
+      const value = await this.dayTime(options);
+      return Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
   normalizeArgs(name,args) {
     return normalizeToolArgs(args,this.catalogue.find(t=>t.name===name)?.inputSchema);
   }
@@ -441,6 +453,13 @@ export class ClientActions {
     const menu = await this.containerState();
     summary.result.situation.openMenu = menu.open||menu.screenVisible ? menu : null;
     summary.result.situation.context = await this.bridge.call('fish.context');
+    if (self.dimension === 'minecraft:overworld') {
+      const ticks = await this.readDayTime();
+      if (ticks !== null) {
+        summary.result.situation.worldTime = ticks;
+        summary.result.situation.timeOfDay = describeDayTime(ticks);
+      }
+    }
     if(self.dimension==='minecraft:the_end'){
       try {
         const {clouds=[],...dragon}=await this.bridge.call('fish.dragonState');
@@ -711,6 +730,7 @@ export class ClientActions {
     if(name==='build_nether_portal')return buildNetherPortal(args,{call,signal,place:position=>this.custom('place_block_at',position,signal)});
     if(name==='cross_portal')return crossPortal(args,{call,signal});
     if(name==='activate_end_portal')return activateEndPortal(args,{call,signal});
+    if(name==='sleep_in_bed')return sleepInBed(args,{call,signal,dayTime:options=>this.readDayTime(options),place:position=>this.custom('place_block_at',position,signal)});
     if(name==='fight_dragon')return fightDragon(args,{call,signal});
     if(name==='bridge_gap')return bridgeGap(args,{call,signal});
     if(name==='pillar')return pillar(args,{call,signal});
