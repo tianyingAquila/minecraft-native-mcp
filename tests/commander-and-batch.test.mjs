@@ -1026,3 +1026,68 @@ test("activateEndPortal 支持原版要塞传送门房低一格(frame.y-1)的走
   assert.equal(res.inserted, 12);
   assert.equal(eyes, 0);
 });
+
+test("activateEndPortal 在原版要塞后墙紧贴门框+前侧石砖楼梯+两侧岩浆槽结构下，可从侧走廊/楼梯/相邻门框插满全部12眼", async () => {
+  const center = { x: -1382, y: -35, z: 183 };
+  const frames = new Map();
+  for (const offset of [-1, 0, 1]) {
+    frames.set(`${center.x + offset},${center.y},${center.z - 2}`, { x: center.x + offset, y: center.y, z: center.z - 2, id: "minecraft:end_portal_frame", facing: "south", hasEye: false });
+    frames.set(`${center.x + offset},${center.y},${center.z + 2}`, { x: center.x + offset, y: center.y, z: center.z + 2, id: "minecraft:end_portal_frame", facing: "north", hasEye: false });
+    frames.set(`${center.x - 2},${center.y},${center.z + offset}`, { x: center.x - 2, y: center.y, z: center.z + offset, id: "minecraft:end_portal_frame", facing: "east", hasEye: false });
+    frames.set(`${center.x + 2},${center.y},${center.z + offset}`, { x: center.x + 2, y: center.y, z: center.z + offset, id: "minecraft:end_portal_frame", facing: "west", hasEye: false });
+  }
+  let pos = { x: center.x - 3 + 0.5, y: center.y - 1, z: center.z + 0.5 };
+  let eyes = 12;
+  let lit = false;
+  const call = async (method, params = {}) => {
+    if (method === "player.getState") return { ...pos, dimension: "minecraft:overworld", onGround: true, health: 20, inLava: false };
+    if (method === "player.getInventory") return { hotbar: [{ slot: 0, id: "minecraft:ender_eye", count: eyes }], main: [] };
+    if (method === "fish.navigate") { pos = { x: params.x, y: params.y, z: params.z }; return {}; }
+    if (method === "fish.useBlock") {
+      // Enforce real vanilla 4.5-block reach from player eyes!
+      const eyeDist = Math.hypot(pos.x - (params.x + 0.5), (pos.y + 1.62) - (params.y + 0.5), pos.z - (params.z + 0.5));
+      if (eyeDist > 4.5) throw new Error("Block is out of interaction reach.");
+      const f = frames.get(`${params.x},${params.y},${params.z}`);
+      if (f && !f.hasEye && eyes > 0) { f.hasEye = true; eyes--; }
+      if ([...frames.values()].every(v => v.hasEye)) lit = true;
+      return {};
+    }
+    if (method === "fish.probeBlocks") {
+      assert.ok(params.positions.length <= 64, "fish.probeBlocks batch must not exceed 64");
+      return {
+        blocks: params.positions.map((p) => {
+          const ox = p.x - center.x;
+          const oz = p.z - center.z;
+          const dy = p.y - center.y;
+          const k = `${p.x},${p.y},${p.z}`;
+          if (frames.has(k)) return { ...frames.get(k), loaded: true, fullSupport: false, collision: true, fluid: false, falling: false };
+          if (lit && dy === 0 && Math.abs(ox) <= 1 && Math.abs(oz) <= 1) {
+            return { ...p, id: "minecraft:end_portal", loaded: true, collision: false, fluid: false };
+          }
+          // Back wall (oz <= -3): completely solid stone bricks flush behind north frames!
+          if (oz <= -3) return { ...p, id: "minecraft:stone_bricks", loaded: true, fullSupport: true, collision: true, fluid: false, falling: false };
+          // Front side (oz === 3): stone_brick_stairs at dy === -1 (fullSupport === false!)
+          if (oz === 3 && Math.abs(ox) <= 1 && dy === -1) {
+            return { ...p, id: "minecraft:stone_brick_stairs", loaded: true, fullSupport: false, collision: true, fluid: false, falling: false };
+          }
+          // Lava pool under 3x3 portal interior
+          if (Math.abs(ox) <= 1 && Math.abs(oz) <= 1 && dy === -2) {
+            return { ...p, id: "minecraft:lava", loaded: true, fullSupport: false, collision: false, fluid: true, falling: false };
+          }
+          // Side lava troughs at ox === ±4
+          if (Math.abs(ox) === 4 && dy === -2) {
+            return { ...p, id: "minecraft:lava", loaded: true, fullSupport: false, collision: false, fluid: true, falling: false };
+          }
+          // Narrow 1-block-wide side walkways at ox === ±3, floor at dy === -2
+          if (dy <= -2) return { ...p, id: "minecraft:stone_bricks", loaded: true, fullSupport: true, collision: true, fluid: false, falling: false };
+          return { ...p, id: "minecraft:air", loaded: true, air: true, fullSupport: false, collision: false, fluid: false };
+        }),
+      };
+    }
+    return {};
+  };
+  const res = await activateEndPortal(center, { call });
+  assert.equal(res.status, "succeeded");
+  assert.equal(res.inserted, 12);
+  assert.equal(eyes, 0);
+});

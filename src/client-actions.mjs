@@ -605,16 +605,23 @@ export class ClientActions {
                 : job.state === "cancelled"
                   ? "cancelled"
                   : "failed";
-            if (name === 'craft_item' && jobState === 'succeeded' && craftTargetId) {
+            if (name === 'craft_item' && craftTargetId) {
               try {
                 const afterInv = await this.bridge.call('player.getInventory', {}, { signal: combined });
-                const afterCount = [...(afterInv.hotbar || []), ...(afterInv.main || [])]
+                const allAfter = [...(afterInv.hotbar || []), ...(afterInv.main || [])];
+                const afterCount = allAfter
                   .filter(s => s.id === craftTargetId)
                   .reduce((sum, s) => sum + (s.count || 0), 0);
-                if (afterCount <= craftBeforeCount) {
+                const ct = allAfter.find(s => s.id === 'minecraft:crafting_table');
+                const ctHint = ct
+                  ? `你背包第 ${ct.slot} 格已有 crafting_table，请先用 place_block_at 放到身旁空地再合成！`
+                  : `若是 3×3 配方且身边没有已放置的工作台，请先合成 crafting_table 并用 place_block_at 放到身旁再试！`;
+                if (jobState === 'succeeded' && afterCount <= craftBeforeCount) {
                   jobState = 'failed';
                   const shortName = craftTargetId.replace(/^minecraft:/, '');
-                  jobResult = `合成未产出新增 ${shortName}（背包数量仍为 ${afterCount}）。请核对是否缺已放置的工作台（3×3 配方需站在工作台旁）或材料不足（例如合床需 3 块同色羊毛，合铁镐需先用铁粒合铁锭）。原返回：${jobResult || ''}`;
+                  jobResult = `合成未产出新增 ${shortName}（背包数量仍为 ${afterCount}）。${ctHint}（同时核对材料是否充足，如合床需 3 块同色羊毛）。原返回：${jobResult || ''}`;
+                } else if (jobState === 'failed' && typeof jobResult === 'string' && /crafting_table|table|recipe|3x3|workspace|grid/i.test(jobResult)) {
+                  jobResult = `${jobResult} ${ctHint}`;
                 }
               } catch {}
             }
