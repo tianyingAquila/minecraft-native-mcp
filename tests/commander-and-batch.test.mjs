@@ -25,6 +25,7 @@ import { fightEntity } from "../src/combat.mjs";
 import { activateEndPortal } from "../src/portals.mjs";
 import { sleepInBed } from "../src/sleep.mjs";
 import { filterAgentTools } from "../src/agent.mjs";
+import { mineBlock } from "../src/mining.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1173,4 +1174,47 @@ test("sleepInBed 主世界夜晚自动放床跳过夜晚并拆床收回；白天
 
   // 5. Nether/End explicitly throws to prevent bed explosion
   await assert.rejects(() => sleepInBed({}, { call: makeCall({ dim: "minecraft:the_end" }), dayTime: async () => 15000, place, sleep: noopSleep }), /主世界睡觉/);
+
+  // 6. Daytime keep:true waits for sneaking=false before fish.useBlock, and refuses PASS as unconfirmed
+  currentTicks = 6000;
+  hasBed = true;
+  placedBlocks.clear();
+  let sneaking = true;
+  let sawSneakingOnUse = null;
+  const sneakCall = async (method, params = {}) => {
+    if (method === "control.setInput" && params.sneak === false) { sneaking = false; return {}; }
+    if (method === "player.getState") return { x: 10.5, y: 64, z: 10.5, dimension: "minecraft:overworld", health: 20, onGround: true, sneaking };
+    if (method === "fish.useBlock") { sawSneakingOnUse = sneaking; return { result: "PASS" }; }
+    return makeCall()(method, params);
+  };
+  const unconfirmedRes = await sleepInBed({ keep: true }, { call: sneakCall, dayTime: async () => currentTicks, place, sleep: noopSleep });
+  assert.equal(sawSneakingOnUse, false);
+  assert.equal(unconfirmedRes.status, "interrupted");
+  assert.equal(unconfirmedRes.reason, "respawn_not_confirmed");
+});
+
+test("mineBlock 放行 spawner 与 infested_stone_bricks（即使 canHarvest=false），但仍拦截无掉落矿石/黑曜石", async () => {
+  const makeMiningCall = (blockId, canHarvest) => {
+    let broken = false;
+    return async (method, params = {}) => {
+      if (method === "perception.blocks") {
+        return { blocks: params.positions.map(p => ({ ...p, loaded: true, air: broken, id: broken ? "minecraft:air" : blockId, hardness: 5, canHarvest, bestSlot: 0 })) };
+      }
+      if (method === "player.getInventory") return { hotbar: [{ slot: 0, id: "minecraft:stone_pickaxe", count: 1, damage: 0, maxDamage: 131 }], main: [], selectedSlot: 0 };
+      if (method === "interact.breakBlock") { broken = true; return {}; }
+      return {};
+    };
+  };
+  const spRes = await mineBlock(makeMiningCall("minecraft:spawner", false), { x: -1382, y: -35, z: 179 }, { sleep: async () => {} });
+  assert.equal(spRes.broke, "minecraft:spawner");
+  const infRes = await mineBlock(makeMiningCall("minecraft:infested_stone_bricks", false), { x: -1385, y: -30, z: 180 }, { sleep: async () => {} });
+  assert.equal(infRes.broke, "minecraft:infested_stone_bricks");
+  await assert.rejects(
+    () => mineBlock(makeMiningCall("minecraft:obsidian", false), { x: 0, y: 0, z: 0 }, { sleep: async () => {} }),
+    /现有工具无法得到该方块的掉落/,
+  );
+  await assert.rejects(
+    () => mineBlock(makeMiningCall("minecraft:diamond_ore", false), { x: 0, y: 0, z: 0 }, { sleep: async () => {} }),
+    /现有工具无法得到该方块的掉落/,
+  );
 });

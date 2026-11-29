@@ -65,37 +65,77 @@ export async function sleepInBed(args = {}, { call, signal, dayTime, place, now 
   const head = headIndex >= 0 ? around[headIndex + 1] : layout.head;
 
   const result = { bed, kept: keep, bedId: bedStack.id };
+  // Ensure sneak from place_block_at is fully cleared on the server BEFORE right-clicking
+  // the bed — otherwise holding a shield in offhand causes vanilla to skip BedBlock.useWithoutItem!
+  await call('control.stop').catch(() => {});
+  await call('control.setInput', { sneak: false }).catch(() => {});
+  const clearUntil = now() + 700;
+  while (now() < clearUntil) {
+    await sleep(120);
+    const st = await call('player.getState');
+    if (!st.sneaking) break;
+  }
+  await sleep(120);
+
+  const clickBed = async () => {
+    let last = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      last = await call('fish.useBlock', { ...bed, face: 'up' });
+      const r = String(last?.result || '');
+      if (/SUCCESS|CONSUME/i.test(r)) return { ok: true, result: r };
+      await sleep(200);
+    }
+    return { ok: false, result: String(last?.result || 'unknown') };
+  };
+
   if (daytimeOnlyRespawn) {
-    await call('fish.useBlock', bed);
-    await sleep(300);
+    const clicked = await clickBed();
+    await sleep(250);
+    if (!clicked.ok) {
+      return {
+        status: 'interrupted',
+        reason: 'respawn_not_confirmed',
+        ...result,
+        dayTime: before,
+        useResult: clicked.result,
+        message: `床已放到 (${bed.x}, ${bed.y}, ${bed.z})，但右键交互返回 ${clicked.result}，未确认绑定重生点；请取消潜行后对床调 use_block 重试。`,
+      };
+    }
     return {
       status: 'succeeded',
       ...result,
       dayTime: before,
+      useResult: clicked.result,
       respawnSetOnly: true,
-      respawnNote: '当前为白天，已放床并右键设定重生点（未跳过时间），床保留在原地。',
+      respawnNote: '当前为白天，已放床并确认右键设定重生点（未跳过时间），床保留在原地。',
     };
   }
   let slept = false;
   try {
-    await call('fish.useBlock', bed);
-    const startAt = now();
-    const limit = Math.max(8, Math.min(30, Number(args.seconds) || 20)) * 1000;
-    while (now() - startAt < limit) {
-      signal?.throwIfAborted();
-      await sleep(700);
-      const state = await call('player.getState');
-      if (state.health <= 8) { result.reason = 'player_danger'; break; }
-      const t = await dayTime({ maxAgeMs: 0 });
-      if (Number.isFinite(t) && !isSleepTime(t)) { slept = true; result.dayTime = t; break; }
-      // Vanilla needs ~5s of lying in bed; if night never ends the sleep was refused.
-      if (now() - startAt > 10000 && Number.isFinite(t)) {
-        result.reason = 'sleep_refused';
-        result.message = '右键床后夜晚没有被跳过（可能附近有怪、床被挡住或离床太远）。';
-        break;
+    const clicked = await clickBed();
+    if (!clicked.ok) {
+      result.reason = 'bed_interact_failed';
+      result.useResult = clicked.result;
+      result.message = `右键床返回 ${clicked.result}，未能进入睡眠。`;
+    } else {
+      const startAt = now();
+      const limit = Math.max(8, Math.min(30, Number(args.seconds) || 20)) * 1000;
+      while (now() - startAt < limit) {
+        signal?.throwIfAborted();
+        await sleep(700);
+        const state = await call('player.getState');
+        if (state.health <= 8) { result.reason = 'player_danger'; break; }
+        const t = await dayTime({ maxAgeMs: 0 });
+        if (Number.isFinite(t) && !isSleepTime(t)) { slept = true; result.dayTime = t; break; }
+        // Vanilla needs ~5s of lying in bed; if night never ends the sleep was refused.
+        if (now() - startAt > 10000 && Number.isFinite(t)) {
+          result.reason = 'sleep_refused';
+          result.message = '右键床后夜晚没有被跳过（可能附近有怪、床被挡住或离床太远）。';
+          break;
+        }
       }
+      if (!slept && !result.reason) result.reason = 'sleep_timeout';
     }
-    if (!slept && !result.reason) result.reason = 'sleep_timeout';
   } finally {
     await call('fish.cancel').catch(() => {});
   }

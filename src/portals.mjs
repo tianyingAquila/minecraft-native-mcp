@@ -382,8 +382,35 @@ export async function activateEndPortal({x,y,z}, {call,signal}) {
     }
   }
   const roomMap = new Map();
+  let spawnerBlock = null;
   for (const block of await probe(roomCoords)) {
     roomMap.set(`${block.x},${block.y},${block.z}`, block);
+    if (block.id === 'minecraft:spawner' && !spawnerBlock) spawnerBlock = block;
+  }
+  // Best-effort: if the Stronghold silverfish spawner is sitting right next to the portal,
+  // break it first so silverfish stop pushing the player into lava while inserting eyes.
+  if (spawnerBlock) {
+    try {
+      const spPos = { x: spawnerBlock.x, y: spawnerBlock.y, z: spawnerBlock.z };
+      const cur = await call('player.getState');
+      if (Math.hypot(cur.x - (spPos.x + 0.5), cur.y - spPos.y, cur.z - (spPos.z + 0.5)) > 4.0) {
+        await call('fish.navigate', { x: spPos.x + 0.5, y: spPos.y, z: spPos.z + 0.5, reach: 3.0 });
+        const navUntil = Date.now() + 5000;
+        while (Date.now() < navUntil) {
+          const st = await call('player.getState');
+          if (st.inLava || st.health <= 10) break;
+          if (Math.hypot(st.x - (spPos.x + 0.5), st.y - spPos.y, st.z - (spPos.z + 0.5)) <= 3.5) break;
+          await delay(120, undefined, { signal });
+        }
+        await call('fish.cancel');
+      }
+      const st2 = await call('player.getState');
+      if (!st2.inLava && st2.health > 10 && Math.hypot(st2.x - (spPos.x + 0.5), (st2.y + 1.62) - (spPos.y + 0.5), st2.z - (spPos.z + 0.5)) <= 4.3) {
+        await mineBlock(call, spPos, { signal });
+      }
+    } catch (spErr) {
+      signal?.throwIfAborted();
+    }
   }
   const cellAt = (bx, by, bz) => roomMap.get(`${bx},${by},${bz}`);
   const safeSpots = [];
@@ -422,17 +449,30 @@ export async function activateEndPortal({x,y,z}, {call,signal}) {
         .map(spot => {
           const eyeDist = Math.hypot((spot.x + .5) - (frame.x + .5), (spot.y + 1.62) - (frame.y + .5), (spot.z + .5) - (frame.z + .5));
           const sameColumn = (spot.x === frame.x && spot.z === frame.z) ? 1 : 0;
+          const dy = spot.y - frame.y;
+          // Strongly prefer standing ON the portal platform (dy=0) or 1 block below (dy=-1)
+          // rather than at the bottom of the stairs (dy=-2), where the ledge blocks line of sight!
+          const heightPenalty = dy === 0 ? 0 : dy === -1 ? 1 : dy === 1 ? 2 : 3;
+          const closeEye = eyeDist <= 3.6 ? 0 : 1;
           const moveDist = Math.hypot((spot.x + .5) - self.x, spot.y - self.y, (spot.z + .5) - self.z);
-          return { ...spot, eyeDist, sameColumn, moveDist };
+          return { ...spot, eyeDist, sameColumn, heightPenalty, closeEye, moveDist };
         })
         .filter(spot => spot.eyeDist <= 4.25)
-        .sort((a,b) => a.sameColumn - b.sameColumn || a.tier - b.tier || a.nearLava - b.nearLava || a.moveDist - b.moveDist || a.eyeDist - b.eyeDist);
+        .sort((a,b) =>
+          a.sameColumn - b.sameColumn ||
+          a.heightPenalty - b.heightPenalty ||
+          a.tier - b.tier ||
+          a.nearLava - b.nearLava ||
+          a.closeEye - b.closeEye ||
+          a.moveDist - b.moveDist ||
+          a.eyeDist - b.eyeDist
+        );
       if(!spotCandidates.length) return {status:'interrupted',reason:'no_safe_frame_position',inserted,frame:target};
 
       let confirmed = false;
       let lastReason = 'frame_unreachable';
       let lastMessage = '';
-      for (const stand of spotCandidates.slice(0, 4)) {
+      for (const stand of spotCandidates.slice(0, 6)) {
         const curSelf = await call('player.getState');
         if(curSelf.dimension!=='minecraft:overworld'||curSelf.health<=10||curSelf.inLava) return {status:'interrupted',reason:'player_danger',inserted};
         const at = {x:stand.x+.5,y:stand.y,z:stand.z+.5};
