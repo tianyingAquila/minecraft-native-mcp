@@ -13,8 +13,25 @@ export async function pillar({direction,height}, {call,signal}) {
   if (!['up','down'].includes(direction)||!Number.isInteger(height)||height<1||height>48) throw Error('指定原地搭高或拆柱下降，限1–48格。');
   await call('fish.cancel');
   await call('screen.close');
-  const start = await call('player.getState');
-  const x = Math.floor(start.x), z = Math.floor(start.z), y = Math.round(start.y);
+  let start = await call('player.getState');
+  let x = Math.floor(start.x), z = Math.floor(start.z), y = Math.round(start.y);
+  // Auto-center onto the current full block instead of rejecting when slightly off-center (e.g. after crystal blast).
+  if (start.onGround && Math.abs(start.y - y) <= .12 && start.health > 10 && Math.hypot(start.x - x - .5, start.z - z - .5) > .34) {
+    await call('fish.navigate', { x: x + .5, y, z: z + .5, reach: .22 }).catch(() => {});
+    const centerUntil = Date.now() + 2600;
+    while (Date.now() < centerUntil) {
+      const cur = await call('player.getState');
+      if (!cur.onGround || cur.health <= 10 || cur.dimension !== start.dimension) break;
+      if (Math.floor(cur.x) === x && Math.floor(cur.z) === z && Math.hypot(cur.x - x - .5, cur.z - z - .5) <= .34) {
+        start = cur;
+        break;
+      }
+      await delay(90, undefined, { signal });
+    }
+    await call('fish.cancel').catch(() => {});
+    start = await call('player.getState');
+    x = Math.floor(start.x); z = Math.floor(start.z); y = Math.round(start.y);
+  }
   if (!start.onGround||Math.abs(start.y-y)>.12||Math.hypot(start.x-x-.5,start.z-z-.5)>.39||start.health<=10) throw Error('请先在柱子位置的完整方块中央站稳。');
   const at = dy=>({x,y:y+dy,z});
   const probe = async positions=>(await call('fish.probeBlocks',{positions})).blocks;
@@ -108,7 +125,7 @@ async function approachCrystalBase(target,start,call,signal) {
   }
 }
 
-export async function breakCrystal({uuid,bar,cover}, {call,place,signal}) {
+export async function breakCrystal({uuid,bar,cover}, {call,place,signal,query=()=>assistanceQuery(call,'entities',{radius:24,signal})}) {
   if (!/^[0-9a-f-]{36}$/i.test(uuid||'')) throw Error('需要已观察到的水晶 UUID。');
   let start=await call('player.getState');
   if(start.dimension!=='minecraft:the_end'||!start.onGround||start.health<15) throw Error('请先在末地水晶旁站稳并恢复生命。');
@@ -135,7 +152,9 @@ export async function breakCrystal({uuid,bar,cover}, {call,place,signal}) {
       return {status:'interrupted',reason:'crystal_base_not_reached'};
     }
   }
-  const desiredY=horizontal>=2.2?Math.floor(target.y)-1:Math.floor(target.y)-2;
+  // Prefer standing 2 blocks below the crystal (target.y - 2) when horizontally close (< 3.5 blocks)
+  // so the obsidian pillar top naturally shields the player's lower body from the blast while eyes remain in melee reach.
+  const desiredY=horizontal>=3.5?Math.floor(target.y)-1:Math.floor(target.y)-2;
   const height=desiredY-Math.round(start.y);
   if((!cover||target.distance>4)&&horizontal<5.5&&height!==0&&height>=-3&&height<=48){
     const approach=await pillar({direction:height>0?'up':'down',height:Math.abs(height)},{call,signal});
@@ -181,14 +200,58 @@ export async function breakCrystal({uuid,bar,cover}, {call,place,signal}) {
     if(cell?.id!=='minecraft:iron_bars') throw Error('指定的开口位置不是铁栏杆。');
     openedBar=(await mineBlock(call,bar,{signal})).position;
   }
+  let placedCover = false;
   if(cover) {
     const held=await material(call);
     if(!held) throw Error('缺少遮挡用建筑块。');
     await call('fish.equip',{slot:held.slot,hotbarSlot:7});
     await place(cover);
+    placedCover = true;
   }
   target=await read();
-  if(!target.found||target.exposure>.22) return {status:'interrupted',reason:'insufficient_blast_cover',exposure:target.exposure,openedBar};
+  // If blast exposure is still high (> 0.22), try auto-placing a foot-level blast shield
+  // between the player and the crystal, and/or stepping 1 block lower behind the obsidian rim.
+  if (target.found && target.exposure > .22) {
+    const cur = await call('player.getState');
+    const px = Math.floor(cur.x), py = Math.floor(cur.y), pz = Math.floor(cur.z);
+    const sx = Math.sign(Math.floor(target.x) - px);
+    const sz = Math.sign(Math.floor(target.z) - pz);
+    const shieldCandidates = [
+      ...(sx && sz ? [{ x: px + sx, y: py, z: pz + sz }] : []),
+      ...(sx ? [{ x: px + sx, y: py, z: pz }] : []),
+      ...(sz ? [{ x: px, y: py, z: pz + sz }] : []),
+    ];
+    if (place && shieldCandidates.length) {
+      const shieldProbe = (await call('fish.probeBlocks', { positions: shieldCandidates })).blocks || [];
+      for (let i = 0; i < shieldCandidates.length; i++) {
+        const cell = shieldProbe[i];
+        if (cell?.loaded && cell.collision && !cell.fluid) { placedCover = true; break; }
+        if (cell?.loaded && cell.air) {
+          const held = await material(call);
+          if (held) {
+            try {
+              await call('fish.equip', { slot: held.slot, hotbarSlot: 7 });
+              await place(shieldCandidates[i]);
+              placedCover = true;
+              break;
+            } catch {}
+          }
+        }
+      }
+      target = await read();
+    }
+    if (target.found && target.exposure > .22 && Math.round(cur.y) >= Math.floor(target.y) - 1 && lift >= 1) {
+      const stepDown = await pillar({ direction: 'down', height: 1 }, { call, signal }).catch(() => null);
+      if (stepDown?.advanced === 1) {
+        lift = Math.max(0, lift - 1);
+        target = await read();
+      }
+    }
+  }
+  const preStrikeState = await call('player.getState');
+  // A foot-level solid shield (or standing below the pillar rim) at high HP easily survives crystal blast (verified live).
+  const maxExposure = placedCover && preStrikeState.health >= 16 ? .48 : .25;
+  if(!target.found||target.exposure>maxExposure) return {status:'interrupted',reason:'insufficient_blast_cover',exposure:target.exposure,openedBar};
   const until=Date.now()+2200;
   let attacked=false;
   while(Date.now()<until) {
@@ -201,7 +264,7 @@ export async function breakCrystal({uuid,bar,cover}, {call,place,signal}) {
   if(!attacked) return {status:'interrupted',reason:'crystal_strike_not_confirmed'};
   await delay(450,undefined,{signal});
   let after=await call('player.getState');
-  const scene=await assistanceQuery(call,'entities',{radius:24,signal});
+  const scene=await query();
   const destroyed=after.dimension===start.dimension&&Math.hypot(after.x-target.x,after.y-target.y,after.z-target.z)<20&&!scene.entities.some(entity=>entity.uuid===uuid);
   let descent;
   if(destroyed&&lift&&after.health>10&&after.onGround&&Math.floor(after.x)===Math.floor(start.x)&&Math.floor(after.z)===Math.floor(start.z)){

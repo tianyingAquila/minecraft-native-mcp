@@ -644,6 +644,9 @@ export class ClientActions {
                 }
               } catch {}
             }
+            if (name === 'travel_to' && typeof jobResult === 'string' && jobResult.includes('give x and z')) {
+              jobResult = 'travel_to 缺少目标坐标！必须直接在顶层参数传入数字 x 和 z（例如 { x: 36, z: -24, reach: 2, sprint: true }），不要漏传坐标。原返回：' + jobResult;
+            }
             if (name === 'travel_to' && typeof jobResult === 'string' && jobResult.includes('after 0 segments')) {
               try {
                 const st = await this.bridge.call('player.getState', {}, { signal: combined });

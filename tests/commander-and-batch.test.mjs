@@ -26,6 +26,7 @@ import { activateEndPortal } from "../src/portals.mjs";
 import { sleepInBed } from "../src/sleep.mjs";
 import { filterAgentTools } from "../src/agent.mjs";
 import { mineBlock } from "../src/mining.mjs";
+import { pillar, breakCrystal } from "../src/end-build.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1217,4 +1218,74 @@ test("mineBlock 放行 spawner 与 infested_stone_bricks（即使 canHarvest=fal
     () => mineBlock(makeMiningCall("minecraft:diamond_ore", false), { x: 0, y: 0, z: 0 }, { sleep: async () => {} }),
     /现有工具无法得到该方块的掉落/,
   );
+});
+
+test("pillar(down) 略微偏离方块中心时自动居中并拆柱下降；breakCrystal 自动放置挡脚防爆块并在高血下安全击爆水晶", async () => {
+  // 1. pillar(down) auto-centers from off-center x=45.92 -> 45.5 instead of throwing
+  let pPos = { x: 45.92, y: 76, z: 2.15 };
+  let blockY75Broken = false;
+  const pillarCall = async (method, params = {}) => {
+    if (method === "player.getState") return { ...pPos, dimension: "minecraft:the_end", onGround: true, health: 20, inLava: false };
+    if (method === "fish.navigate") { pPos = { x: params.x, y: params.y, z: params.z }; return {}; }
+    if (method === "fish.probeBlocks") {
+      return {
+        blocks: params.positions.map((p) => {
+          if (p.y === 75 && blockY75Broken) return { ...p, id: "minecraft:air", loaded: true, air: true, fullSupport: false };
+          return { ...p, id: "minecraft:cobblestone", loaded: true, air: false, fullSupport: true, collision: true, fluid: false, falling: false };
+        }),
+      };
+    }
+    if (method === "perception.blocks") {
+      return {
+        blocks: params.positions.map((p) => ({
+          ...p,
+          loaded: true,
+          air: p.y === 75 && blockY75Broken,
+          id: p.y === 75 && blockY75Broken ? "minecraft:air" : "minecraft:cobblestone",
+          hardness: 2,
+          canHarvest: true,
+          bestSlot: 0,
+        })),
+      };
+    }
+    if (method === "player.getInventory") return { hotbar: [{ slot: 0, id: "minecraft:stone_pickaxe", count: 1 }], main: [], selectedSlot: 0 };
+    if (method === "interact.breakBlock") { blockY75Broken = true; pPos.y = 75; return {}; }
+    return {};
+  };
+  const pRes = await pillar({ direction: "down", height: 1 }, { call: pillarCall });
+  assert.equal(pRes.status, "succeeded");
+  assert.equal(pRes.advanced, 1);
+
+  // 2. breakCrystal auto-places foot-level blast shield when exposure > 0.22 and succeeds when exposure drops to 0.35 at 20 HP
+  const uuid = "33ee37d9-878b-40bb-b2af-ceb48134f728";
+  let shieldPlaced = false;
+  let crystalAlive = true;
+  const crystalCall = async (method, params = {}) => {
+    if (method === "player.getState") return { x: 45.5, y: 75, z: 2.5, dimension: "minecraft:the_end", onGround: true, health: 20, inLava: false };
+    if (method === "player.getInventory") return { hotbar: [{ slot: 1, id: "minecraft:cobblestone", count: 64 }], main: [], selectedSlot: 1 };
+    if (method === "fish.crystalExposure") {
+      return { found: crystalAlive, x: 43.5, y: 77, z: 1.5, distance: 2.8, exposure: shieldPlaced ? 0.35 : 0.72 };
+    }
+    if (method === "fish.probeBlocks") {
+      return {
+        blocks: params.positions.map((p) => ({
+          ...p,
+          loaded: true,
+          air: !shieldPlaced,
+          id: shieldPlaced ? "minecraft:cobblestone" : "minecraft:air",
+          collision: shieldPlaced,
+          fluid: false,
+        })),
+      };
+    }
+    if (method === "fish.attack") { crystalAlive = false; return { attacked: true }; }
+    if (method === "fish.assistInfo") return { available: false };
+    if (method === "perception.entities") return { entities: [] };
+    return {};
+  };
+  const placeShield = async () => { shieldPlaced = true; return { block: "minecraft:cobblestone" }; };
+  const cRes = await breakCrystal({ uuid }, { call: crystalCall, place: placeShield, query: async () => ({ entities: [] }) });
+  assert.equal(shieldPlaced, true);
+  assert.equal(cRes.status, "succeeded");
+  assert.equal(cRes.destroyed, true);
 });

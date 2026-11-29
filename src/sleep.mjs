@@ -82,7 +82,7 @@ export async function sleepInBed(args = {}, { call, signal, dayTime, place, now 
     for (let attempt = 0; attempt < 2; attempt++) {
       last = await call('fish.useBlock', { ...bed, face: 'up' });
       const r = String(last?.result || '');
-      if (/SUCCESS|CONSUME/i.test(r)) return { ok: true, result: r };
+      if (/SUCCESS|CONSUME|swingSource/i.test(r)) return { ok: true, result: r };
       await sleep(200);
     }
     return { ok: false, result: String(last?.result || 'unknown') };

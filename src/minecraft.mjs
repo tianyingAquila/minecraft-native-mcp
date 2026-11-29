@@ -242,7 +242,7 @@ export class Minecraft {
             resolve();
           }
           if (
-            /DeepSeekFish.*(was slain|was blown|fell|drowned|burned|tried to|hit the ground|died)/.test(
+            /DeepSeekFish.*(was slain|was blown|was doomed|was killed|was shot|was fireballed|was burnt|was struck|was squashed|was pummeled|fell|drowned|burned|tried to|hit the ground|died|withered|suffocated|starved|experienced kinetic|walked into|went up in flames)/.test(
               line,
             )
           ) {
