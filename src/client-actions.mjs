@@ -826,12 +826,50 @@ export class ClientActions {
         }
         return { offhand: true, item: after.offhand.id, count: after.offhand.count ?? wanted.count };
       }
-      if (args.armor)
+      if (args.armor) {
+        await call("screen.close").catch(() => {});
+        const before = await call("player.getInventory");
+        const wanted = [...before.hotbar, ...before.main].find(i => i.slot === args.slot);
+        if (!wanted) throw new Error("指定背包格没有物品，请先刷新背包。");
+        const shortId = String(wanted.id || "").replace(/^minecraft:/, "");
+        const armorSlot = /_helmet$|^turtle_helmet$|^carved_pumpkin$/.test(shortId)
+          ? 5
+          : /_chestplate$|^elytra$/.test(shortId)
+            ? 6
+            : /_leggings$/.test(shortId)
+              ? 7
+              : /_boots$/.test(shortId)
+                ? 8
+                : null;
+        if (armorSlot !== null) {
+          const armorIdx = armorSlot === 8 ? 0 : armorSlot === 7 ? 1 : armorSlot === 6 ? 2 : 3;
+          const prevArmor = Array.isArray(before.armor)
+            ? before.armor.find(a =>
+                (armorSlot === 5 && /_helmet$|turtle_helmet|carved_pumpkin/.test(String(a?.id || a?.name || a || ""))) ||
+                (armorSlot === 6 && /_chestplate$|elytra/.test(String(a?.id || a?.name || a || ""))) ||
+                (armorSlot === 7 && /_leggings$/.test(String(a?.id || a?.name || a || ""))) ||
+                (armorSlot === 8 && /_boots$/.test(String(a?.id || a?.name || a || ""))),
+              )
+            : null;
+          await call("container.click", { slot: menuSlot, button: 0, mode: "pickup" });
+          await call("container.click", { slot: armorSlot, button: 0, mode: "pickup" });
+          if (prevArmor) {
+            await call("container.click", { slot: menuSlot, button: 0, mode: "pickup" });
+          }
+          await delay(150, undefined, { signal });
+          const after = await call("player.getInventory");
+          const worn = Array.isArray(after.armor) && after.armor.some(a => String(a?.id || a?.name || a || "") === wanted.id || String(a?.id || a?.name || a || "") === shortId);
+          if (!worn) {
+            throw new Error(`防具 ${shortId} 装备未能确认（armor槽位索引 ${armorIdx}），请刷新背包后重试。`);
+          }
+          return { armor: true, item: wanted.id, replaced: prevArmor ? String(prevArmor?.id || prevArmor?.name || prevArmor) : null };
+        }
         return call("container.click", {
           slot: menuSlot,
           button: 0,
           mode: "quick_move",
         });
+      }
       const inventory = await call("player.getInventory");
       const wanted = [...inventory.hotbar, ...inventory.main].find(i => i.slot === args.slot);
       if (!wanted) throw new Error("指定背包格没有物品，请先刷新背包。");

@@ -946,3 +946,38 @@ test("fightEntity 躲在 2 格高掩体下打末影人时绝不走出掩体送�
   assert.ok(looked > 0);
   assert.equal(res.status, "interrupted");
 });
+
+test("equip_item(armor:true) 在已有同类护甲时通过 pickup 正确互换（如铁靴换金靴）并核对 armor 生效", async () => {
+  const clicks = [];
+  let armor = [{ id: "minecraft:iron_boots" }];
+  let main = [{ slot: 9, id: "minecraft:golden_boots", count: 1 }];
+  let cursor = null;
+  const actions = new ClientActions({});
+  actions.bridge = {
+    call: async (method, params) => {
+      if (method === "player.getInventory") return { selectedSlot: 0, hotbar: [], main, armor, offhand: null };
+      if (method === "container.click") {
+        clicks.push(params);
+        if (params.slot === 9 && !cursor) {
+          cursor = main[0];
+          main = [];
+        } else if (params.slot === 8) {
+          const old = armor[0];
+          armor = [cursor];
+          cursor = old;
+        } else if (params.slot === 9 && cursor) {
+          main = [{ slot: 9, id: cursor.id, count: 1 }];
+          cursor = null;
+        }
+      }
+      return {};
+    },
+  };
+  const res = await actions.custom("equip_item", { slot: 9, armor: true });
+  assert.equal(res.armor, true);
+  assert.equal(res.item, "minecraft:golden_boots");
+  assert.equal(res.replaced, "minecraft:iron_boots");
+  assert.deepEqual(clicks.map(c => `${c.slot}:${c.mode}`), ["9:pickup", "8:pickup", "9:pickup"]);
+  assert.equal(armor[0].id, "minecraft:golden_boots");
+  assert.equal(main[0].id, "minecraft:iron_boots");
+});
