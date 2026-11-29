@@ -83,25 +83,29 @@ export async function pillar({direction,height}, {call,signal}) {
 
 async function approachCrystalBase(target,start,call,signal) {
   const x=Math.floor(target.x),z=Math.floor(target.z),y=Math.round(start.y);
-  const points=[[1,0],[-1,0],[0,1],[0,-1]].map(([dx,dz])=>({x:x+dx+.5,y,z:z+dz+.5}));
   const distance=point=>Math.hypot(point.x-start.x,point.z-start.z);
-  points.sort((a,b)=>distance(a)-distance(b));
-  const {blocks:cells}=await call('fish.probeBlocks',{positions:points.flatMap(point=>[-1,0,1].map(dy=>({...point,y:y+dy})))});
-  const destination=points.find((_,i)=>{
-    const [floor,feet,head]=cells.slice(i*3,i*3+3);
-    return supported(floor)&&feet?.loaded&&feet.air&&head?.loaded&&head.air;
-  });
-  if(!destination||distance(destination)>3) return;
-  await call('fish.navigate',{...destination,reach:.35});
-  const deadline=Date.now()+4500;
-  try {
-    while(Date.now()<deadline) {
-      const player=await call('player.getState');
-      if(player.health<15||player.inLava||player.dimension!==start.dimension||player.y<y-.5) return;
-      if(player.onGround&&Math.abs(player.y-y)<.1&&Math.hypot(player.x-destination.x,player.z-destination.z)<.35) return player;
-      await delay(100,undefined,{signal});
-    }
-  } finally {await call('fish.cancel').catch(()=>{});}
+  // Check cardinal offsets at radius 1..5 to handle both 1x1 test pillars and real 3x3..9x9 End obsidian pillars.
+  for(const r of [1,2,3,4,5]) {
+    const points=[[r,0],[-r,0],[0,r],[0,-r]].map(([dx,dz])=>({x:x+dx+.5,y,z:z+dz+.5}));
+    points.sort((a,b)=>distance(a)-distance(b));
+    const {blocks:cells}=await call('fish.probeBlocks',{positions:points.flatMap(point=>[-1,0,1].map(dy=>({...point,y:y+dy})))});
+    const destination=points.find((_,i)=>{
+      const [floor,feet,head]=cells.slice(i*3,i*3+3);
+      return supported(floor)&&feet?.loaded&&feet.air&&head?.loaded&&head.air&&distance(points[i])<=8;
+    });
+    if(!destination) continue;
+    await call('fish.navigate',{...destination,reach:.35});
+    const deadline=Date.now()+6500;
+    try {
+      while(Date.now()<deadline) {
+        const player=await call('player.getState');
+        if(player.health<15||player.inLava||player.dimension!==start.dimension||player.y<y-.5) return;
+        if(player.onGround&&Math.abs(player.y-y)<.15&&Math.hypot(player.x-destination.x,player.z-destination.z)<.4) return player;
+        await delay(100,undefined,{signal});
+      }
+    } finally {await call('fish.cancel').catch(()=>{});}
+    return;
+  }
 }
 
 export async function breakCrystal({uuid,bar,cover}, {call,place,signal}) {
@@ -121,24 +125,55 @@ export async function breakCrystal({uuid,bar,cover}, {call,place,signal}) {
   }
   let lift=0;
   let horizontal=Math.hypot(start.x-target.x,start.z-target.z);
-  const height=Math.floor(target.y)-2-Math.round(start.y);
-  if(horizontal>=1.6&&horizontal<4&&height>0&&height<=48){
+  const rawHeight=Math.floor(target.y)-2-Math.round(start.y);
+  if(horizontal>=1.6&&horizontal<8&&rawHeight>0&&rawHeight<=48){
     const base=await approachCrystalBase(target,start,call,signal);
-    if(!base) return {status:'interrupted',reason:'crystal_base_not_reached'};
-    start=base;
-    horizontal=Math.hypot(start.x-target.x,start.z-target.z);
+    if(base){
+      start=base;
+      horizontal=Math.hypot(start.x-target.x,start.z-target.z);
+    } else if(horizontal>=5.5) {
+      return {status:'interrupted',reason:'crystal_base_not_reached'};
+    }
   }
-  if((!cover||target.distance>4)&&horizontal<1.6&&height!==0&&height>=-3&&height<=48){
+  const desiredY=horizontal>=2.2?Math.floor(target.y)-1:Math.floor(target.y)-2;
+  const height=desiredY-Math.round(start.y);
+  if((!cover||target.distance>4)&&horizontal<5.5&&height!==0&&height>=-3&&height<=48){
     const approach=await pillar({direction:height>0?'up':'down',height:Math.abs(height)},{call,signal});
     if(approach.advanced!==Math.abs(height))return {status:'interrupted',reason:'crystal_height_not_reached',approach};
     lift=Math.max(0,height);
     target=await read();
   }
-  if(!target.found||target.distance>4) throw Error('尚未到达水晶旁。请先在柱脚找到水平靠近水晶的完整方块并站稳，或自行搭到水晶侧面下方再试。');
-  if(!bar&&horizontal<1.6){
+  // On wide End obsidian pillars (radius 3..5), step 1-2 blocks inward onto the top obsidian rim if crystal is still out of melee reach.
+  if(target.found&&target.distance>3.8&&horizontal>=2.0&&horizontal<6.0){
+    const topNow=await call('player.getState');
+    const stepX=Math.sign(Math.floor(target.x)-Math.floor(topNow.x));
+    const stepZ=Math.sign(Math.floor(target.z)-Math.floor(topNow.z));
+    const rim={x:Math.floor(topNow.x)+stepX+.5,y:Math.floor(target.y),z:Math.floor(topNow.z)+stepZ+.5};
+    await call('fish.navigate',{...rim,reach:.7}).catch(()=>{});
+    const rimUntil=Date.now()+3000;
+    while(Date.now()<rimUntil){
+      const cur=await call('player.getState');
+      if(cur.health<15||cur.dimension!==start.dimension)break;
+      target=await read();
+      if(target.found&&target.distance<=3.6)break;
+      await delay(140,undefined,{signal});
+    }
+    await call('fish.cancel').catch(()=>{});
+    target=await read();
+  }
+  if(!target.found||target.distance>4.2) throw Error('尚未到达水晶旁。请先在柱脚找到水平靠近水晶的完整方块并站稳，或自行搭到水晶侧面下方再试。');
+  if(!bar&&horizontal<5.5){
     const current=await call('player.getState');
-    const opening={x:Math.floor(current.x),y:Math.floor(target.y),z:Math.floor(current.z)};
-    if((await call('fish.probeBlocks',{positions:[opening]})).blocks[0]?.id==='minecraft:iron_bars')bar=opening;
+    const stepX=Math.sign(Math.floor(target.x)-Math.floor(current.x));
+    const stepZ=Math.sign(Math.floor(target.z)-Math.floor(current.z));
+    const barCandidates=[
+      {x:Math.floor(current.x),y:Math.floor(target.y),z:Math.floor(current.z)},
+      {x:Math.floor(current.x)+stepX,y:Math.floor(target.y),z:Math.floor(current.z)+stepZ},
+      {x:Math.floor(current.x)+stepX,y:Math.floor(target.y)+1,z:Math.floor(current.z)+stepZ},
+    ];
+    const barProbe=(await call('fish.probeBlocks',{positions:barCandidates})).blocks||[];
+    const foundBar=barProbe.find(b=>b?.id==='minecraft:iron_bars');
+    if(foundBar)bar={x:foundBar.x,y:foundBar.y,z:foundBar.z};
   }
   let openedBar;
   if(bar) {

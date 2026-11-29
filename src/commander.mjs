@@ -315,6 +315,25 @@ export class Commander {
         const em = await safeAssist("enderman", { radius: 160 });
         if (em?.found) resources.nearestEnderman = { pos: em.position, count: em.count || 1 };
       }
+    } else if (dim === "minecraft:the_end" && Array.isArray(entRes?.entities)) {
+      const crystals = entRes.entities
+        .filter((e) => e.type === "minecraft:end_crystal")
+        .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
+        .slice(0, 12)
+        .map((e) => ({ uuid: e.uuid, x: Math.round(e.x), y: Math.round(e.y), z: Math.round(e.z), dist: Math.round(e.distance ?? 0) }));
+      const dragon = entRes.entities.find((e) => e.type === "minecraft:ender_dragon");
+      resources.endCrystals = crystals;
+      resources.endCrystalCount = crystals.length;
+      if (dragon) {
+        resources.enderDragon = {
+          uuid: dragon.uuid,
+          x: Math.round(dragon.x),
+          y: Math.round(dragon.y),
+          z: Math.round(dragon.z),
+          health: dragon.health ?? null,
+          dist: Math.round(dragon.distance ?? 0),
+        };
+      }
     }
 
     this.scanCache = { key: cacheKey, at: Date.now(), data: resources };

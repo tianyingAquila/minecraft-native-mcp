@@ -378,7 +378,21 @@ export async function huntEnderman(
       continue;
     }
 
-    // Target is outside melee reach (4.3..48 blocks): stare at its eyes from under canopy to pull aggro!
+    // Target is outside melee reach (4.3..48 blocks):
+    // Under a built canopy, stare at its eyes to pull aggro safely.
+    // Without a canopy (complex terrain or buildCanopy:false) and healthy HP, aggressively chase into melee range.
+    if (!canopyBuilt && state.health >= 14 && dist <= 18) {
+      await moveNear(
+        call,
+        { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) },
+        2.4,
+        Math.min(deadline, now() + 3000),
+        signal,
+        sleep,
+        now,
+      );
+      continue;
+    }
     if (lastAggroUuid !== target.uuid || now() - lastAggroAt >= 2200) {
       await call('fish.lookAt', { x: target.x, y: target.y + 2.55, z: target.z }).catch(() => {});
       lastAggroUuid = target.uuid;

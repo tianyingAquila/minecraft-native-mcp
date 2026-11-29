@@ -86,9 +86,10 @@ export async function fightEntity(args,{call,signal,now=Date.now,sleep=ms=>delay
      shelteredEnderman=Boolean(roof?.loaded&&!roof.air&&roof.collision!==false);
     }catch{}
    }
-   let needsApproach=shelteredEnderman?false:distance>2.5;
+   const meleeThreshold=target.type==='minecraft:enderman'?3.0:2.5;
+   let needsApproach=shelteredEnderman?false:distance>meleeThreshold;
    if(!needsApproach&&(distance<=3.6||!shelteredEnderman)){
-    if(navigating){await call('fish.cancel');navigating=false;}
+    if(navigating&&(target.type!=='minecraft:enderman'||distance<=2.6)){await call('fish.cancel');navigating=false;}
     if(!weapon.held){
      const preInv=await call('player.getInventory');
      const preHeld=[...(preInv.hotbar||[]),...(preInv.main||[])].find(i=>i.slot===preInv.selectedSlot);
@@ -116,7 +117,8 @@ export async function fightEntity(args,{call,signal,now=Date.now,sleep=ms=>delay
    if(needsApproach){
     const shift=lastNav?Math.hypot(target.x-lastNav.x,target.y-lastNav.y,target.z-lastNav.z):Infinity;
     const nav=await call('fish.navigationStatus');
-    if(now()-lastNavAt>=800&&(!navigating||shift>=1.2||!nav.active)){
+    const navThrottle=target.type==='minecraft:enderman'?450:800;
+    if(now()-lastNavAt>=navThrottle&&(!navigating||shift>=1.0||!nav.active)){
      await call('fish.navigate',{x:target.x,y:target.y,z:target.z,reach:1.5});lastNav={x:target.x,y:target.y,z:target.z};lastNavAt=now();navigating=true;
     }
    }

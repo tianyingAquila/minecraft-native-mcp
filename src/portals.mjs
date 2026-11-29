@@ -280,13 +280,13 @@ async function jumpIntoEndPortal(pos,initial,{call,signal}) {
   const surface=(await probe(offsets.flatMap(dx=>offsets.map(dz=>({x:pos.x+dx,y:pos.y,z:pos.z+dz}))))).filter(block=>block.id==='minecraft:end_portal');
   if(surface.length!==9) return {status:'interrupted',reason:'end_portal_surface_not_confirmed'};
   const center={x:Math.min(...surface.map(block=>block.x))+1.5,y:pos.y,z:Math.min(...surface.map(block=>block.z))+1.5};
-  const candidates=Object.values(normals).map(([dx,dz])=>({stand:{x:Math.floor(center.x)+3*dx,y:pos.y,z:Math.floor(center.z)+3*dz},edge:{x:Math.floor(center.x)+2*dx,y:pos.y,z:Math.floor(center.z)+2*dz}}));
-  const surroundings=await probe(candidates.flatMap(({stand,edge})=>[{...stand,y:pos.y-1},stand,{...stand,y:pos.y+1},edge,{...edge,y:pos.y+1},{...edge,y:pos.y+2}]));
-  const safe = candidates.flatMap(({stand},index)=>{
+  const candidates=Object.values(normals).flatMap(([dx,dz])=>[0,-1].map(dy=>({stand:{x:Math.floor(center.x)+3*dx,y:pos.y+dy,z:Math.floor(center.z)+3*dz},edge:{x:Math.floor(center.x)+2*dx,y:pos.y,z:Math.floor(center.z)+2*dz},dy})));
+  const surroundings=await probe(candidates.flatMap(({stand,edge})=>[{...stand,y:stand.y-1},stand,{...stand,y:stand.y+1},edge,{...edge,y:pos.y+1},{...edge,y:pos.y+2}]));
+  const safe = candidates.flatMap(({stand,dy},index)=>{
     const [floor,feet,head,edge,over,above]=surroundings.slice(index*6,index*6+6);
     if(!floor?.fullSupport||floor.fluid||floor.falling||edge?.id!==endFrame||![feet,head,over,above].every(block=>block?.loaded&&!block.collision&&!block.fluid)) return [];
-    return [{x:stand.x+.5,y:stand.y,z:stand.z+.5}];
-  }).sort((a,b)=>Math.hypot(a.x-initial.x,a.z-initial.z)-Math.hypot(b.x-initial.x,b.z-initial.z))[0];
+    return [{x:stand.x+.5,y:stand.y,z:stand.z+.5,dy}];
+  }).sort((a,b)=>Math.abs(a.dy)-Math.abs(b.dy)||Math.hypot(a.x-initial.x,a.z-initial.z)-Math.hypot(b.x-initial.x,b.z-initial.z))[0];
   if(!safe)return {status:'interrupted',reason:'no_safe_jump_approach'};
   const receipt=state=>({status:'succeeded',from:initial.dimension,to:state.dimension,arrival:{x:state.x,y:state.y,z:state.z}});
   try {
@@ -352,7 +352,7 @@ export async function activateEndPortal({x,y,z}, {call,signal}) {
       const self=await call('player.getState');
       if(self.dimension!=='minecraft:overworld'||self.health<=10||self.inLava) return {status:'interrupted',reason:'player_danger',inserted};
       const [dx,dz]=normals[frame.facing];
-      const spots=[1,2].flatMap(distance=>[0,1,-1].map(side=>({x:frame.x-dx*distance+dz*side,y:frame.y,z:frame.z-dz*distance-dx*side})));
+      const spots=[0,-1,1].flatMap(dy=>[1,2].flatMap(distance=>[0,1,-1].map(side=>({x:frame.x-dx*distance+dz*side,y:frame.y+dy,z:frame.z-dz*distance-dx*side}))));
       const cells=await probe(spots.flatMap(point=>[-1,0,1].map(dy=>({...point,y:point.y+dy}))));
       const stand=spots.find((_,index)=>{
         const [floor,feet,head]=cells.slice(index*3,index*3+3);

@@ -22,6 +22,7 @@ import { normalizeToolArgs } from "../src/tool-args.mjs";
 import { digToPosition } from "../src/dig-to.mjs";
 import { ensureSmoothClientOptions } from "../src/native-client.mjs";
 import { fightEntity } from "../src/combat.mjs";
+import { activateEndPortal } from "../src/portals.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -980,4 +981,48 @@ test("equip_item(armor:true) 在已有同类护甲时通过 pickup 正确互换�
   assert.deepEqual(clicks.map(c => `${c.slot}:${c.mode}`), ["9:pickup", "8:pickup", "9:pickup"]);
   assert.equal(armor[0].id, "minecraft:golden_boots");
   assert.equal(main[0].id, "minecraft:iron_boots");
+});
+
+test("activateEndPortal 支持原版要塞传送门房低一格(frame.y-1)的走廊站位并顺利插满12眼激活", async () => {
+  const center = { x: 0, y: -35, z: 0 };
+  const frames = new Map();
+  for (const offset of [-1, 0, 1]) {
+    frames.set(`${offset},-35,-2`, { x: offset, y: -35, z: -2, id: "minecraft:end_portal_frame", facing: "south", hasEye: false });
+    frames.set(`${offset},-35,2`, { x: offset, y: -35, z: 2, id: "minecraft:end_portal_frame", facing: "north", hasEye: false });
+    frames.set(`-2,-35,${offset}`, { x: -2, y: -35, z: offset, id: "minecraft:end_portal_frame", facing: "east", hasEye: false });
+    frames.set(`2,-35,${offset}`, { x: 2, y: -35, z: offset, id: "minecraft:end_portal_frame", facing: "west", hasEye: false });
+  }
+  let pos = { x: 0.5, y: -36, z: -3.5 };
+  let eyes = 12;
+  let lit = false;
+  const call = async (method, params = {}) => {
+    if (method === "player.getState") return { ...pos, dimension: "minecraft:overworld", onGround: true, health: 20, inLava: false };
+    if (method === "player.getInventory") return { hotbar: [{ slot: 0, id: "minecraft:ender_eye", count: eyes }], main: [] };
+    if (method === "fish.navigate") { pos = { x: params.x, y: params.y, z: params.z }; return {}; }
+    if (method === "fish.useBlock") {
+      const f = frames.get(`${params.x},${params.y},${params.z}`);
+      if (f && !f.hasEye && eyes > 0) { f.hasEye = true; eyes--; }
+      if ([...frames.values()].every(v => v.hasEye)) lit = true;
+      return {};
+    }
+    if (method === "fish.probeBlocks") {
+      return {
+        blocks: params.positions.map((p) => {
+          const k = `${p.x},${p.y},${p.z}`;
+          if (frames.has(k)) return { ...frames.get(k), loaded: true, fullSupport: true, collision: true, fluid: false };
+          if (lit && p.y === -35 && Math.abs(p.x) <= 1 && Math.abs(p.z) <= 1) {
+            return { ...p, id: "minecraft:end_portal", loaded: true, collision: false, fluid: false };
+          }
+          // Vanilla Stronghold walkway: floor stone is at y=-37, so player stands at y=-36 (frame.y - 1)!
+          if (p.y <= -37) return { ...p, id: "minecraft:stone_bricks", loaded: true, fullSupport: true, collision: true, fluid: false, falling: false };
+          return { ...p, id: "minecraft:air", loaded: true, air: true, fullSupport: false, collision: false, fluid: false };
+        }),
+      };
+    }
+    return {};
+  };
+  const res = await activateEndPortal(center, { call });
+  assert.equal(res.status, "succeeded");
+  assert.equal(res.inserted, 12);
+  assert.equal(eyes, 0);
 });
