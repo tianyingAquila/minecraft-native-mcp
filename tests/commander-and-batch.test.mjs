@@ -20,6 +20,7 @@ import { ClientActions, describeToolsForCommander } from "../src/client-actions.
 import { buildPiglinBarterLootTable, createWorldFiles, PIGLIN_ENDER_PEARL_WEIGHT } from "../src/minecraft.mjs";
 import { normalizeToolArgs } from "../src/tool-args.mjs";
 import { digToPosition } from "../src/dig-to.mjs";
+import { ensureSmoothClientOptions } from "../src/native-client.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -899,4 +900,18 @@ test("digToPosition 连续零挖掘原地空转时提前退出，不耗尽整段
   assert.equal(res.status, "interrupted");
   assert.equal(digCalls, 4);
   assert.ok(res.elapsedMs < 20000);
+});
+
+test("ensureSmoothClientOptions 关闭 1.21.2+ 挂机降帧与垂直同步，防止 AI 无鼠标输入被锁 10–30 FPS", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fish-opts-"));
+  try {
+    const file = path.join(tmp, "options.txt");
+    fs.writeFileSync(file, 'maxFps:60\nenableVsync:true\ninactivityFpsLimit:"afk"\n');
+    ensureSmoothClientOptions(tmp);
+    const updated = fs.readFileSync(file, "utf8");
+    assert.match(updated, /^inactivityFpsLimit:"minimized"$/m);
+    assert.match(updated, /^enableVsync:false$/m);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

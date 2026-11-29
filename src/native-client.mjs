@@ -8,9 +8,31 @@ import {readPrepared} from './versions.mjs';
 import {gameWorldName} from './versions.mjs';
 import {randomUUID} from 'node:crypto';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const DEFAULT_CLIENT_OPTIONS =
+  'lang:zh_cn\npauseOnLostFocus:false\nrenderDistance:8\nsimulationDistance:6\nmaxFps:60\nenableVsync:false\ninactivityFpsLimit:"minimized"\nfullscreen:false\nsoundCategory_music:0.0\ngamma:1.0\ntutorialStep:none\n';
+
+export function ensureSmoothClientOptions(gameDir) {
+  const optionsPath = path.join(gameDir, "options.txt");
+  fs.mkdirSync(gameDir, { recursive: true });
+  if (!fs.existsSync(optionsPath)) {
+    fs.writeFileSync(optionsPath, DEFAULT_CLIENT_OPTIONS);
+    return;
+  }
+  const before = fs.readFileSync(optionsPath, "utf8");
+  let after = before
+    .replace(/^inactivityFpsLimit:.*$/m, 'inactivityFpsLimit:"minimized"')
+    .replace(/^enableVsync:true$/m, "enableVsync:false");
+  if (!/^inactivityFpsLimit:/m.test(after)) {
+    after = after.replace(/\r?\n?$/, "\n") + 'inactivityFpsLimit:"minimized"\n';
+  }
+  if (after !== before) {
+    fs.writeFileSync(optionsPath, after);
+  }
+}
+
 export function worldClientDirectory(settings,prepared,{data=DATA}={}){
   const base=prepared?.gameDir||path.join(data,'native-client');
-  if(!settings.world.startsWith('world-'))return base;
+  if(!settings.world.startsWith('world-')){ensureSmoothClientOptions(base);return base;}
   const directory=path.join(data,'world-clients',gameWorldName(settings));
   fs.mkdirSync(path.join(directory,'config'),{recursive:true});
   fs.mkdirSync(path.join(directory,'mods'),{recursive:true});
@@ -20,6 +42,7 @@ export function worldClientDirectory(settings,prepared,{data=DATA}={}){
   let worldIdKey=randomUUID().replaceAll('-','');try{worldIdKey=JSON.parse(fs.readFileSync(configFile,'utf8')).worldIdKey||worldIdKey;}catch{}
   fs.writeFileSync(configFile,JSON.stringify({...source,worldIdKey},null,2));
   const options=path.join(base,'options.txt');if(!fs.existsSync(path.join(directory,'options.txt'))&&fs.existsSync(options))fs.copyFileSync(options,path.join(directory,'options.txt'));
+  ensureSmoothClientOptions(directory);
   return directory;
 }
 export class NativeClient {
