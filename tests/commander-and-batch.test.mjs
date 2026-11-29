@@ -21,6 +21,7 @@ import { buildPiglinBarterLootTable, createWorldFiles, PIGLIN_ENDER_PEARL_WEIGHT
 import { normalizeToolArgs } from "../src/tool-args.mjs";
 import { digToPosition } from "../src/dig-to.mjs";
 import { ensureSmoothClientOptions } from "../src/native-client.mjs";
+import { fightEntity } from "../src/combat.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -914,4 +915,34 @@ test("ensureSmoothClientOptions 关闭 1.21.2+ 挂机降帧与垂直同步，防
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("fightEntity 躲在 2 格高掩体下打末影人时绝不走出掩体送死，而是原地对视拉近", async () => {
+  let clock = 0;
+  let navigated = 0;
+  let looked = 0;
+  const call = async (method) => {
+    if (method === "player.getState") {
+      return { x: 0.5, y: 16, z: 0.5, dimension: "minecraft:overworld", gameMode: "survival", health: 20, inLava: false, air: 300 };
+    }
+    if (method === "player.getInventory") {
+      return { selectedSlot: 0, hotbar: [{ slot: 0, id: "minecraft:iron_sword", count: 1 }], main: [] };
+    }
+    if (method === "perception.entities") {
+      return { entities: [{ uuid: "88888888-8888-8888-8888-888888888888", type: "minecraft:enderman", x: 5.5, y: 16, z: 0.5, distance: 5 }] };
+    }
+    if (method === "fish.probeBlocks") {
+      return { blocks: [{ x: 0, y: 18, z: 0, loaded: true, air: false, collision: true }] };
+    }
+    if (method === "fish.navigate") navigated++;
+    if (method === "fish.lookAt") looked++;
+    return {};
+  };
+  const res = await fightEntity(
+    { uuid: "88888888-8888-8888-8888-888888888888", seconds: 8 },
+    { call, now: () => clock, sleep: async (ms) => { clock += ms; } },
+  );
+  assert.equal(navigated, 0);
+  assert.ok(looked > 0);
+  assert.equal(res.status, "interrupted");
 });

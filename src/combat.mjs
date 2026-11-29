@@ -79,8 +79,15 @@ export async function fightEntity(args,{call,signal,now=Date.now,sleep=ms=>delay
    if(/creeper|end_crystal|tnt/.test(target.type))return finish('explosive_target_requires_other_tactic');
    if(entities.some(e=>e.uuid!==args.uuid&&/creeper/.test(e.type)&&e.distance<5))return finish('explosive_nearby');
    const distance=Math.hypot(self.x-target.x,self.y-target.y,self.z-target.z);result.distance=distance;
-   let needsApproach=distance>2.5;
-   if(!needsApproach){
+   let shelteredEnderman=false;
+   if(target.type==='minecraft:enderman'){
+    try{
+     const roof=(await call('fish.probeBlocks',{positions:[{x:Math.floor(self.x),y:Math.floor(self.y)+2,z:Math.floor(self.z)}]})).blocks?.[0];
+     shelteredEnderman=Boolean(roof?.loaded&&!roof.air&&roof.collision!==false);
+    }catch{}
+   }
+   let needsApproach=shelteredEnderman?false:distance>2.5;
+   if(!needsApproach&&(distance<=3.6||!shelteredEnderman)){
     if(navigating){await call('fish.cancel');navigating=false;}
     if(!weapon.held){
      const preInv=await call('player.getInventory');
@@ -99,8 +106,12 @@ export async function fightEntity(args,{call,signal,now=Date.now,sleep=ms=>delay
     }catch(error){
      signal?.throwIfAborted();
      if(!isApproachError(error))throw error;
-     result.lastApproachProblem=/obstructed|line of sight/i.test(error.message)?'line_of_sight':'out_of_reach';needsApproach=true;
+     result.lastApproachProblem=/obstructed|line of sight/i.test(error.message)?'line_of_sight':'out_of_reach';
+     if(!shelteredEnderman)needsApproach=true;
     }
+   }else if(shelteredEnderman){
+    // Stay safely under the 2-high ceiling and stare at the Enderman to pull it within melee reach.
+    await call('fish.lookAt',{x:target.x,y:target.y+2.55,z:target.z}).catch(()=>{});
    }
    if(needsApproach){
     const shift=lastNav?Math.hypot(target.x-lastNav.x,target.y-lastNav.y,target.z-lastNav.z):Infinity;
