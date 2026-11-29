@@ -18,6 +18,8 @@ import { buildCanopyPlan, huntEnderman } from "../src/enderman-hunt.mjs";
 import { barterPiglins, hasGoldArmor } from "../src/barter.mjs";
 import { ClientActions, describeToolsForCommander } from "../src/client-actions.mjs";
 import { buildPiglinBarterLootTable, createWorldFiles, PIGLIN_ENDER_PEARL_WEIGHT } from "../src/minecraft.mjs";
+import { normalizeToolArgs } from "../src/tool-args.mjs";
+import { digToPosition } from "../src/dig-to.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -765,13 +767,13 @@ test("barterPiglins 平地模式过滤不同高度层(>3.5格)猪灵并在连续
   assert.equal(offers, 2);
 });
 
-test("createWorldFiles 写入约12%末影珍珠概率的猪灵交易战利品表", () => {
+test("createWorldFiles 写入约30%末影珍珠概率的猪灵交易战利品表", () => {
   const table = buildPiglinBarterLootTable();
   const entries = table.pools[0].entries;
   const totalWeight = entries.reduce((sum, e) => sum + e.weight, 0);
   const pearl = entries.find((e) => e.name === "minecraft:ender_pearl");
   assert.equal(pearl.weight, PIGLIN_ENDER_PEARL_WEIGHT);
-  assert.ok(pearl.weight / totalWeight >= 0.115 && pearl.weight / totalWeight <= 0.125);
+  assert.ok(pearl.weight / totalWeight >= 0.295 && pearl.weight / totalWeight <= 0.305);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fish-barter-loot-"));
   try {
@@ -779,7 +781,7 @@ test("createWorldFiles 写入约12%末影珍珠概率的猪灵交易战利品表
     const lootFile = path.join(tmp, "world", "datapacks", "fish-rules", "data", "minecraft", "loot_table", "gameplay", "piglin_bartering.json");
     assert.equal(fs.existsSync(lootFile), true);
     const parsed = JSON.parse(fs.readFileSync(lootFile, "utf8"));
-    assert.equal(parsed.pools[0].entries.find((e) => e.name === "minecraft:ender_pearl").weight, 61);
+    assert.equal(parsed.pools[0].entries.find((e) => e.name === "minecraft:ender_pearl").weight, 193);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -813,4 +815,88 @@ test("completeChat 对 OpenAI 兼容网关（如阿里云百炼）自动把 null
   );
   assert.equal(sentBody.messages[1].content, "");
   assert.equal(sentBody.messages[2].content, "");
+});
+
+test("completeChat 网络瞬断与 503 自动重试成功，400 不重试", async () => {
+  let attempts = 0;
+  const flakyFetch = async () => {
+    attempts++;
+    if (attempts === 1) throw new TypeError("fetch failed");
+    if (attempts === 2) return { ok: false, status: 503, text: async () => "busy" };
+    return {
+      ok: true,
+      json: async () => ({ choices: [{ message: { role: "assistant", content: "recovered" } }], usage: {} }),
+    };
+  };
+  const res = await completeChat(
+    { messages: [{ role: "user", content: "ping" }] },
+    { config: { provider: "bailian", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "deepseek-v4.1-flash-1017" }, apiKey: "k", fetchImpl: flakyFetch, retries: 2, retryDelayMs: [1, 1] },
+  );
+  assert.equal(attempts, 3);
+  assert.equal(res.choices[0].message.content, "recovered");
+
+  let badAttempts = 0;
+  await assert.rejects(
+    completeChat(
+      { messages: [{ role: "user", content: "ping" }] },
+      {
+        config: { provider: "bailian", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "deepseek-v4.1-flash-1017" },
+        apiKey: "k",
+        fetchImpl: async () => {
+          badAttempts++;
+          return { ok: false, status: 400, text: async () => "bad request" };
+        },
+        retries: 2,
+        retryDelayMs: [1, 1],
+      },
+    ),
+    /HTTP 400/,
+  );
+  assert.equal(badAttempts, 1);
+});
+
+test("normalizeToolArgs 自动拍平 travel_to 嵌套坐标对象或数组到顶层 x/y/z", () => {
+  const travelSchema = {
+    type: "object",
+    properties: { x: { type: "number" }, y: { type: "number" }, z: { type: "number" }, reach: { type: "number" } },
+  };
+  assert.deepEqual(
+    normalizeToolArgs({ position: { x: "-1382", y: "68", z: 183 }, reach: "4" }, travelSchema),
+    { x: -1382, y: 68, z: 183, reach: 4 },
+  );
+  assert.deepEqual(
+    normalizeToolArgs({ coords: [-100, 64, 200] }, travelSchema),
+    { x: -100, y: 64, z: 200 },
+  );
+  assert.deepEqual(
+    normalizeToolArgs({ target: { x: 13, z: 108 } }, travelSchema),
+    { x: 13, z: 108 },
+  );
+});
+
+test("digToPosition 连续零挖掘原地空转时提前退出，不耗尽整段时限", async () => {
+  let clock = 0;
+  let digCalls = 0;
+  const call = async (method) => {
+    if (method === "player.getState") {
+      return { x: -3.5, y: 56, z: 15.5, dimension: "minecraft:the_nether", health: 20, onGround: true, inLava: false, inWater: false };
+    }
+    return {};
+  };
+  const res = await digToPosition(
+    { x: 25, y: 95, z: 12, seconds: 120 },
+    {
+      call,
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      dig: async () => {
+        digCalls++;
+        clock += 2000;
+        return { status: "interrupted", completedSteps: 0, brokenBlocks: 0, reason: "ceiling_blocked" };
+      },
+    },
+  );
+  assert.equal(res.status, "interrupted");
+  assert.equal(digCalls, 4);
+  assert.ok(res.elapsedMs < 20000);
 });

@@ -49,7 +49,7 @@ export async function collectBuriedBlocks(rt, bridge, args, { signal, remainingM
     if (self.dimension !== initialState.dimension || self.gameMode !== 'survival') return 'state_changed';
     if (self.health <= 10 || self.health < initialState.health - 3 || self.inLava || (self.air ?? 300) < 100) return 'player_danger';
     const nearby = await call('perception.entities', { radius: 6, kinds: ['hostile'] });
-    if ((nearby.entities || []).some(e => e.distance < 5.5)) return 'hostile_nearby';
+    if ((nearby.entities || []).some(e => e.distance < 5.5 && !/(?:^|:)(?:zombified_piglin|enderman)$/.test(e.type || ''))) return 'hostile_nearby';
     let inv = await call('player.getInventory');
     if ([...(inv.hotbar || []), ...(inv.main || [])].length >= 36) {
       await call('fish.mergeInventory').catch(() => {});

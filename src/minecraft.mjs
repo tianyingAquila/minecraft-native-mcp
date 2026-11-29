@@ -6,9 +6,9 @@ import {readPrepared,gameWorldName,versionEntry} from './versions.mjs';
 import {worldInfo} from './worlds.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Piglin bartering ender_pearl weight override inside the world datapack (fish-rules).
-// Vanilla 1.21 weight is 10 out of 459 (~2.18%). Weight 61 out of 510 yields ~12.0%.
+// Vanilla 1.21 weight is 10 out of 459 (~2.18%). Weight 193 out of 642 yields ~30.1%.
 // Change back to 10 (or remove piglin_bartering.json from the world datapack) for pure vanilla rates.
-export const PIGLIN_ENDER_PEARL_WEIGHT = 61;
+export const PIGLIN_ENDER_PEARL_WEIGHT = 193;
 
 export function buildPiglinBarterLootTable(pearlWeight = PIGLIN_ENDER_PEARL_WEIGHT) {
   return {

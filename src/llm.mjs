@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import YAML from "yaml";
 import { DATA, DSH_HOME } from "./config.mjs";
 import { ServiceError, amountMicros } from "./deepseek.mjs";
@@ -558,6 +559,8 @@ export async function completeChat(
     timeoutMs = 120000,
     responseMimeType = null,
     role = "executor",
+    retries = 2,
+    retryDelayMs = [1500, 3500],
   } = {},
 ) {
   const cfg = normalizeRoleConfig(config, role);
@@ -618,32 +621,54 @@ export async function completeChat(
     payload = cloned;
   }
 
+  const RETRYABLE_HTTP = new Set([429, 500, 502, 503, 504]);
+  const maxAttempts = Math.max(1, 1 + (Number.isInteger(retries) && retries >= 0 ? retries : 0));
   let response;
-  try {
-    response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      redirect: "error",
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-        : AbortSignal.timeout(timeoutMs),
-    });
-  } catch (e) {
-    if (e instanceof ServiceError) throw e;
-    if (e.name === "TimeoutError") {
-      throw new ServiceError("MODEL_TIMEOUT", `${cfg.label} 响应超时。`);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        redirect: "error",
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      if (e instanceof ServiceError) throw e;
+      if (e.name === "AbortError" && signal?.aborted) throw e;
+      const isTimeout = e.name === "TimeoutError";
+      if (attempt + 1 < maxAttempts) {
+        const waitMs = Array.isArray(retryDelayMs)
+          ? (retryDelayMs[attempt] ?? retryDelayMs.at(-1) ?? 1500)
+          : (Number(retryDelayMs) || 1500);
+        if (waitMs > 0) await delay(waitMs, undefined, { signal });
+        continue;
+      }
+      if (isTimeout) {
+        throw new ServiceError("MODEL_TIMEOUT", `${cfg.label} 响应超时。`);
+      }
+      if (e.name === "AbortError") throw e;
+      throw new ServiceError("MODEL_NETWORK", `${cfg.label} 请求中断，请检查网络或接口地址。`);
     }
-    if (e.name === "AbortError") throw e;
-    throw new ServiceError("MODEL_NETWORK", `${cfg.label} 请求中断，请检查网络或接口地址。`);
-  }
 
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 260);
-    throw new ServiceError(
-      "MODEL_HTTP_" + response.status,
-      `${cfg.label} 返回 HTTP ${response.status}${detail ? "：" + detail : ""}`,
-    );
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 260);
+      if (RETRYABLE_HTTP.has(response.status) && attempt + 1 < maxAttempts) {
+        const waitMs = Array.isArray(retryDelayMs)
+          ? (retryDelayMs[attempt] ?? retryDelayMs.at(-1) ?? 1500)
+          : (Number(retryDelayMs) || 1500);
+        if (waitMs > 0) await delay(waitMs, undefined, { signal });
+        continue;
+      }
+      throw new ServiceError(
+        "MODEL_HTTP_" + response.status,
+        `${cfg.label} 返回 HTTP ${response.status}${detail ? "：" + detail : ""}`,
+      );
+    }
+    break;
   }
 
   const raw = await response.json();

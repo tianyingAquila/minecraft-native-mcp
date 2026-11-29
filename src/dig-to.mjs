@@ -242,6 +242,8 @@ export async function digToPosition(
   let self = start;
   let bestDist = Math.hypot(tx - Math.floor(start.x), ty - Math.floor(start.y), tz - Math.floor(start.z));
   let noProgressSegments = 0;
+  let consecutiveZeroSegments = 0;
+  let lastProgressAt = started;
 
   const isCloseEnough = s => {
     const px = Math.floor(s.x), py = Math.floor(s.y), pz = Math.floor(s.z);
@@ -310,14 +312,28 @@ export async function digToPosition(
 
     const afterKey = `${Math.floor(self.x)},${Math.floor(self.y)},${Math.floor(self.z)}`;
     const afterDist = Math.hypot(tx - Math.floor(self.x), ty - Math.floor(self.y), tz - Math.floor(self.z));
+    const didWork = (seg.brokenBlocks || 0) > 0 || (seg.completedSteps || 0) > 0 || afterKey !== cellKey;
     if (afterDist < bestDist - 0.5) {
       bestDist = afterDist;
       noProgressSegments = 0;
+      consecutiveZeroSegments = 0;
+      lastProgressAt = now();
     } else {
       noProgressSegments++;
+      if (didWork) {
+        consecutiveZeroSegments = 0;
+        lastProgressAt = now();
+      } else {
+        consecutiveZeroSegments++;
+      }
     }
     if (((seg.completedSteps || 0) === 0 && seg.status !== 'completed') || afterKey === cellKey) {
       cellBlocked.add(`${pick.direction}:${pick.slope}`);
+    }
+    if (consecutiveZeroSegments >= 4 || (!didWork && now() - lastProgressAt >= 18000)) {
+      lastReason = lastObstacleReason || 'no_dig_progress_stalled';
+      lastMessage = lastObstacleMessage || '连续多段零挖掘且原地未移动，已提前退出避免空转；请检查高差/障碍，或改用 dig_tunnel 分段脱困。';
+      break;
     }
     if (noProgressSegments >= 10) {
       lastReason = lastObstacleReason || 'path_blocked_loop';

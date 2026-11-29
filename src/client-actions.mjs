@@ -528,13 +528,23 @@ export class ClientActions {
       const def = this.definitions.get(name);
       if (def) {
         let parsed = def.validator.parse(args);
-        if (name === 'craft_item' && typeof parsed.item === 'string' && /_(pickaxe|sword|axe|shovel|hoe)$|^shield$|^flint_and_steel$/.test(parsed.item.replace(/^minecraft:/, ''))) {
+        let craftTargetId = null;
+        let craftBeforeCount = 0;
+        if (name === 'craft_item' && typeof parsed.item === 'string') {
+          const shortItem = parsed.item.replace(/^minecraft:/, '');
+          if (shortItem === 'bed') {
+            throw new Error('床必须指定颜色 ID（例如 white_bed），且需 3 块同色羊毛 + 3 块木板（也可用 4 根 string 合成 1 块 white_wool）。');
+          }
+          craftTargetId = parsed.item.includes(':') ? parsed.item : `minecraft:${parsed.item}`;
           const inv = await this.bridge.call('player.getInventory', {}, { signal: combined });
-          const targetId = parsed.item.includes(':') ? parsed.item : `minecraft:${parsed.item}`;
-          const existing = [...(inv.hotbar || []), ...(inv.main || [])].filter(s => s.id === targetId);
-          const allLow = existing.length > 0 && existing.every(s => s.maxDamage && (s.maxDamage - (s.damage ?? 0)) <= Math.max(15, Math.floor(s.maxDamage * 0.2)));
-          if (allLow && (parsed.count ?? 1) <= existing.length) {
-            parsed = { ...parsed, count: existing.length + (parsed.count ?? 1) };
+          const allStacks = [...(inv.hotbar || []), ...(inv.main || [])];
+          craftBeforeCount = allStacks.filter(s => s.id === craftTargetId).reduce((sum, s) => sum + (s.count || 0), 0);
+          if (/_(pickaxe|sword|axe|shovel|hoe)$|^shield$|^flint_and_steel$/.test(shortItem)) {
+            const existing = allStacks.filter(s => s.id === craftTargetId);
+            const allLow = existing.length > 0 && existing.every(s => s.maxDamage && (s.maxDamage - (s.damage ?? 0)) <= Math.max(15, Math.floor(s.maxDamage * 0.2)));
+            if (allLow && (parsed.count ?? 1) <= existing.length) {
+              parsed = { ...parsed, count: existing.length + (parsed.count ?? 1) };
+            }
           }
         }
         result = await this.execution.run(combined, () => def.run(this.rt, this.session, parsed));
@@ -580,7 +590,7 @@ export class ClientActions {
               name === 'collect_blocks' &&
               job.state === 'failed' &&
               typeof job.result === 'string' &&
-              job.result.includes('only buried ')
+              (job.result.includes('only buried ') || /no reachable|cannot reach|no exposed|unreachable/i.test(job.result))
             ) {
               const buriedResult = await collectBuriedBlocks(this.rt, this.bridge, parsed, {
                 signal: combined,
@@ -589,6 +599,25 @@ export class ClientActions {
               return await withEvidence(buriedResult);
             }
             let jobResult = job.result;
+            let jobState =
+              job.state === "done"
+                ? "succeeded"
+                : job.state === "cancelled"
+                  ? "cancelled"
+                  : "failed";
+            if (name === 'craft_item' && jobState === 'succeeded' && craftTargetId) {
+              try {
+                const afterInv = await this.bridge.call('player.getInventory', {}, { signal: combined });
+                const afterCount = [...(afterInv.hotbar || []), ...(afterInv.main || [])]
+                  .filter(s => s.id === craftTargetId)
+                  .reduce((sum, s) => sum + (s.count || 0), 0);
+                if (afterCount <= craftBeforeCount) {
+                  jobState = 'failed';
+                  const shortName = craftTargetId.replace(/^minecraft:/, '');
+                  jobResult = `合成未产出新增 ${shortName}（背包数量仍为 ${afterCount}）。请核对是否缺已放置的工作台（3×3 配方需站在工作台旁）或材料不足（例如合床需 3 块同色羊毛，合铁镐需先用铁粒合铁锭）。原返回：${jobResult || ''}`;
+                }
+              } catch {}
+            }
             if (name === 'travel_to' && typeof jobResult === 'string' && jobResult.includes('after 0 segments')) {
               try {
                 const st = await this.bridge.call('player.getState', {}, { signal: combined });
@@ -598,12 +627,7 @@ export class ClientActions {
               } catch {}
             }
             return await withEvidence({
-              state:
-                job.state === "done"
-                  ? "succeeded"
-                  : job.state === "cancelled"
-                    ? "cancelled"
-                    : "failed",
+              state: jobState,
               result: jobResult,
               progress: job.log.slice(-5),
             });
@@ -838,12 +862,24 @@ export class ClientActions {
       return {merges, usedBefore:before.usedSlots, usedAfter:after.usedSlots, freedSlots:before.usedSlots-after.usedSlots};
     }
     if (name === "eat_food") {
+      await call("screen.close").catch(() => {});
       const before = await call("player.getState");
       const started = await call("fish.eat");
       if (started.alreadyFull) return started;
-      await delay(2200, undefined, { signal });
-      await call("fish.stopUsing");
-      const after = await call("player.getState");
+      const eatDeadline = Date.now() + 3600;
+      let after = before;
+      try {
+        while (Date.now() < eatDeadline) {
+          await delay(250, undefined, { signal });
+          after = await call("player.getState");
+          if (after.food > before.food) break;
+        }
+      } finally {
+        await call("fish.stopUsing").catch(() => {});
+      }
+      if (after.food <= before.food) {
+        after = await call("player.getState");
+      }
       if (after.food <= before.food)
         throw new Error("进食后饱食度没有增加，请核对食物和游戏界面。");
       return { foodBefore: before.food, foodAfter: after.food };
