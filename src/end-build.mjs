@@ -12,13 +12,20 @@ const material = async call => {
   stacks.sort((a,b)=>BLOCK_PREFERENCE.indexOf(a.id)-BLOCK_PREFERENCE.indexOf(b.id)||(b.count||0)-(a.count||0));
   return stacks[0];
 };
+const totalBuildingBlocks = async call => {
+  const inventory = await call('player.getInventory');
+  return [...(inventory.hotbar||[]),...(inventory.main||[])]
+    .filter(stack=>blocks.has(stack.id))
+    .reduce((sum,stack)=>sum+(stack.count||0),0);
+};
 const MAX_DROP = 8;
 const supported = block=>block?.loaded&&block.fullSupport&&!block.fluid&&!block.falling;
 
 // enclose: while climbing, wall in the column's open sides at feet and head level so the dragon's
 // knockback cannot throw the player off a tall pillar (R12: three deaths at 16–20 blocks up).
 // openToward {x,z}: leave the side facing this point open (crystal line of sight / rim step).
-export async function pillar({direction,height,enclose=false,openToward}, {call,signal}) {
+// wallSidesLimit: optional cap on how many open sides to wall (auto-reduced when blocks are low so the main pillar never runs dry).
+export async function pillar({direction,height,enclose=false,openToward,wallSidesLimit=4}, {call,signal}) {
   if (!['up','down'].includes(direction)||!Number.isInteger(height)||height<1||height>48) throw Error('指定原地搭高或拆柱下降，限1–48格。');
   await call('fish.cancel');
   await call('screen.close');
@@ -103,10 +110,19 @@ export async function pillar({direction,height,enclose=false,openToward}, {call,
   const openSide = openToward&&Number.isFinite(openToward.x)&&Number.isFinite(openToward.z)
     ? (()=>{const dx=Math.floor(openToward.x)-x,dz=Math.floor(openToward.z)-z;return Math.abs(dx)>=Math.abs(dz)?[Math.sign(dx),0]:[0,Math.sign(dz)];})()
     : null;
-  // Wall all four sides on the way up and open the crystal side only for the final feet/head levels:
-  // R14 was knocked off at 17 blocks through the open side, where the column did not touch the pillar.
+  // Wall open sides on the way up and open the crystal side for the final feet/head levels.
+  // When wallSidesLimit < 4 (block-saving mode), keep the back side opposite the pillar first so knockback can't push the player off.
   const allSides=[[1,0],[-1,0],[0,1],[0,-1]];
-  const sidesFor=level=>allSides.filter(([dx,dz])=>!(openSide&&openSide[0]===dx&&openSide[1]===dz&&level>=y+height));
+  const prioritizedSides = openSide
+    ? [...allSides].sort((a,b) => {
+        const dotA = a[0]*openSide[0] + a[1]*openSide[1];
+        const dotB = b[0]*openSide[0] + b[1]*openSide[1];
+        // -1 (directly opposite crystal/pillar, outer drop-off) first, then 0 (flanks), then +1 (pillar side)
+        return dotA - dotB;
+      })
+    : allSides;
+  const activeSides = prioritizedSides.slice(0, Math.max(0, Math.min(4, wallSidesLimit)));
+  const sidesFor=level=>activeSides.filter(([dx,dz])=>!(openSide&&openSide[0]===dx&&openSide[1]===dz&&level>=y+height));
   // Best effort: a cell that is already solid (the obsidian pillar) needs no wall; a failed placement is skipped.
   // Live test (2026-11-30): a partial cobblestone stack in hand ran out mid-climb ("Held item is not a block"),
   // and since every wall sits on the one below, one missing level broke that whole side above it.
@@ -128,11 +144,16 @@ export async function pillar({direction,height,enclose=false,openToward}, {call,
       return false;
     }
   };
-  const wallLevel = async level=>{
+  const wallLevel = async (level, stepsLeft = height)=>{
+    if (!activeSides.length) return;
+    // Always reserve enough blocks to finish climbing the main pillar!
+    const reserveNeeded = Math.max(0, stepsLeft) + 4;
+    if ((await totalBuildingBlocks(call)) <= reserveNeeded) return;
     const cells=sidesFor(level).map(([dx,dz])=>({x:x+dx,y:level,z:z+dz}));
     const found=await probe(cells);
     if(!await equipBlocks()) return;
     for(let i=0;i<cells.length;i++) {
+      if ((await totalBuildingBlocks(call)) <= reserveNeeded) break;
       const cell=found[i];
       if(!cell?.loaded||!cell.air||cell.fluid) {
         if(wallErrors.length<4&&!/obsidian|bedrock|iron_bars|cobble|stone|end_stone|deepslate|dirt|netherrack/.test(String(cell?.id||''))) wallErrors.push(`skip y=${level}: ${cell?.loaded?cell.id:'unloaded'}`);
@@ -209,7 +230,7 @@ export async function pillar({direction,height,enclose=false,openToward}, {call,
       if(!landed) return fail('pillar_height_not_confirmed');
       advanced++;
       // Feet level of the new spot was the previous head-level wall; add the new head level.
-      if(walled) await wallLevel(wanted+1);
+      if(walled) await wallLevel(wanted+1, height - step - 1);
     }
     return {status:advanced===height?'succeeded':'interrupted',advanced,walls,...(wallErrors.length?{wallErrors}:{}),reason:advanced===height?'completed':'time_limit'};
   } catch(error) {
@@ -304,7 +325,33 @@ export async function breakCrystal({uuid,bar,cover}, {call,place,signal,query=()
   // Real End pillars reach radius 5, so the nearest outside base can be ~6–7 blocks from the crystal.
   if((!cover||target.distance>4)&&horizontal<7.5&&height!==0&&height>=-3&&height<=48){
     const up=height>0;
-    const approach=await pillar(up?{direction:'up',height,enclose:true,openToward:target}:{direction:'down',height:-height},{call,signal});
+    let wallSidesLimit = 4;
+    let useEnclose = true;
+    if (up) {
+      const availableBlocks = await totalBuildingBlocks(call);
+      if (availableBlocks < height + 2) {
+        return {
+          status: 'interrupted',
+          reason: 'insufficient_blocks',
+          need: height + 4,
+          have: availableBlocks,
+          message: `柱顶还需搭高 ${height} 格，但背包仅剩 ${availableBlocks} 块建筑方块，至少需要 ${height + 4} 块；请先挖取末地石再拆这颗水晶。`,
+        };
+      }
+      // Adaptive wall protection based on carried block stock so 4 stacks of end stone can clear all 10 pillars
+      // instead of burning through 140 blocks per pillar and stalling mid-air!
+      if (availableBlocks >= height * 3 + 14) {
+        wallSidesLimit = 4;
+      } else if (availableBlocks >= height * 2 + 10) {
+        wallSidesLimit = 2;
+      } else if (availableBlocks >= height + 10) {
+        wallSidesLimit = 1;
+      } else {
+        useEnclose = false;
+        wallSidesLimit = 0;
+      }
+    }
+    const approach=await pillar(up?{direction:'up',height,enclose:useEnclose,openToward:target,wallSidesLimit}:{direction:'down',height:-height},{call,signal});
     climb={advanced:approach.advanced,walls:approach.walls,...(approach.wallErrors?{wallErrors:approach.wallErrors}:{})};
     if(approach.advanced!==Math.abs(height)){
       // Never leave the player half-way up a column: climb back down inside the walls before handing back.
