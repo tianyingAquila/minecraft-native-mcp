@@ -66,6 +66,11 @@ export function readSettings() {
     };
   }
 }
+// The /api/dev developer hooks can run any server console command, so they stay off unless the
+// local operator turns them on ("devApi": true in data/settings.json, or FISH_DEV_API=1).
+export function devApiEnabled(settings = {}, env = process.env) {
+  return env.FISH_DEV_API === "1" || settings?.devApi === true;
+}
 export function saveSettings(settings) {
   fs.mkdirSync(DATA, { recursive: true });
   fs.writeFileSync(

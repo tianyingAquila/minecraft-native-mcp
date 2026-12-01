@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { ROOT, PORT } from "./config.mjs";
+import { ROOT, PORT, devApiEnabled } from "./config.mjs";
 import { Runtime } from "./runtime.mjs";
 import {runOwned} from './downloads.mjs';
 export const runtime = new Runtime();
@@ -66,16 +66,23 @@ const server = http.createServer(async (req, res) => {
     }
     // Developer test hooks (127.0.0.1 only, like the whole console): drive a test world directly
     // without the executor AI. Used to iterate on single tools such as break_end_crystal.
+    // They can run any server console command, so they are off unless the operator turns them on,
+    // and every call is written to the action log as source "dev" so it is never mistaken for the AI.
     if (url.pathname === "/api/dev" && req.method === "POST") {
+      if (!devApiEnabled(runtime.store.settings))
+        return json(res, 403, { error: "测试接口默认关闭。开发时在 data/settings.json 写入 \"devApi\": true（或设置环境变量 FISH_DEV_API=1），重启控制台后生效。" });
       const value = await body(req);
       if (runtime.store.status === "running")
         return json(res, 409, { error: "自主游玩进行中，先暂停再用测试接口。" });
+      const devLog = (entry) => runtime.store.actionLog?.append({ source: "dev", ...entry });
       if (value.action === "command") {
         const lines = [];
         const listener = (line) => lines.push(line);
         (runtime.minecraft.lineListeners ||= new Set()).add(listener);
         try {
-          for (const text of [].concat(value.commands || value.command || [])) runtime.minecraft.command(String(text));
+          const commands = [].concat(value.commands || value.command || []).map(String);
+          devLog({ kind: "command", text: commands.join(" ; ") });
+          for (const text of commands) runtime.minecraft.command(text);
           await new Promise((r) => setTimeout(r, Math.min(3000, Number(value.waitMs) || 700)));
         } finally {
           runtime.minecraft.lineListeners.delete(listener);
@@ -83,23 +90,26 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true, lines: lines.slice(-40) });
       }
       if (value.action === "unfreeze") {
+        devLog({ kind: "unfreeze" });
         runtime.minecraft.resume();
         await runtime.mcp.resume();
         return json(res, 200, { ok: true });
       }
       if (value.action === "freeze") {
+        devLog({ kind: "freeze" });
         await runtime.mcp.freeze();
         await runtime.minecraft.freeze();
         return json(res, 200, { ok: true });
       }
       if (value.action === "bridge") {
+        devLog({ kind: "bridge", tool: String(value.method), args: value.params || {} });
         const result = await runtime.mcp.bridge.call(String(value.method), value.params || {});
         return json(res, 200, { ok: true, result });
       }
       if (value.action === "tool") {
         const started = Date.now();
         try {
-          const result = await runtime.mcp.execute(String(value.name), value.args || {}, { remainingMs: () => 280000 });
+          const result = await runtime.mcp.execute(String(value.name), value.args || {}, { remainingMs: () => 280000, source: "dev" });
           return json(res, 200, { ok: true, ms: Date.now() - started, result });
         } catch (error) {
           return json(res, 200, { ok: false, ms: Date.now() - started, error: error.message });
@@ -245,7 +255,11 @@ const server = http.createServer(async (req, res) => {
           else await runtime.observer.start(runtime.store.settings);
           break;
         case "companion": {
-          const p = spawn(process.env.FISH_COMPANION_PATH || (()=>{throw new Error("请手动打开直播伴侣；如需此按钮启动，可设置 FISH_COMPANION_PATH 为它的程序路径。");})(), [], {
+          // The path is per-machine: an environment variable, or "companionPath" in the local data/settings.json.
+          const companion = process.env.FISH_COMPANION_PATH || runtime.store.settings.companionPath;
+          if (!companion)
+            throw new Error("请手动打开直播伴侣；如需此按钮启动，可在 data/settings.json 写入 companionPath，或设置 FISH_COMPANION_PATH 为它的程序路径。");
+          const p = spawn(companion, [], {
             detached: true,
             stdio: "ignore",
             windowsHide: false,

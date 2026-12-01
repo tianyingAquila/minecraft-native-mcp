@@ -223,3 +223,15 @@ test("截图后先把图像交给模型，阻止同批后续行动且不重复�
   assert.ok(!JSON.stringify(requests[2]).includes("data:image/"));
   assert.ok(!persisted.includes(png));
 });
+test('停在死亡界面时程序自动点重生并告诉模型，不占用一次模型决策',async()=>{
+ const r=fakeRuntime();let rounds=0;const executed=[];let screen='death';
+ r.mcp.bridge={call:async method=>method==='screen.get'?{screen}:{}};
+ r.mcp.tools=()=>['fight_entity'].map(name=>({type:'function',function:{name,parameters:{type:'object',properties:{},additionalProperties:false}}}));
+ r.mcp.execute=async(name,args,options)=>{executed.push([name,options?.source]);if(name==='close_game_screen')screen='none';return {state:'succeeded',result:{}};};
+ const a=new Agent(r,{balanceFn:async()=>({micros:20000000,currency:'CNY',available:true,checkedAt:Date.now()}),chatFn:async body=>{
+  rounds++;const prompt=JSON.stringify(body.messages.at(-1));
+  assert.equal(prompt.includes('刚刚死亡'),rounds===1);
+  return {choices:[{message:{tool_calls:[{id:'step-'+rounds,type:'function',function:{name:'fight_entity',arguments:JSON.stringify({say:'回去继续打。'})}}]}}]};
+ }});a.load=()=>{};a.save=()=>{};r.agent=a;await a.begin({maxRounds:2});
+ assert.deepEqual(executed,[['close_game_screen','system'],['fight_entity','executor'],['fight_entity','executor']]);
+});

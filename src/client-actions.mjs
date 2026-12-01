@@ -31,6 +31,7 @@ import {huntEnderman} from './enderman-hunt.mjs';
 import {sleepInBed, describeDayTime} from './sleep.mjs';
 import {dropItemsSafe} from './drop.mjs';
 import {digToPosition} from './dig-to.mjs';
+import {summarizeToolResult} from './action-log.mjs';
 const ALLOWED = new Set([
   "agent_brief",
   "observe",
@@ -264,8 +265,9 @@ export function describeToolsForCommander(liveTools = []) {
 }
 
 export class ClientActions {
-  constructor({ bridge = null, store = null, nativeClient = null, dayTime = null } = {}) {
+  constructor({ bridge = null, store = null, nativeClient = null, dayTime = null, actionLog = null } = {}) {
     this.kind = "native";
+    this.actionLog = actionLog;
     this.bridge = bridge;
     this.store = store;
     this.nativeClient = nativeClient;
@@ -490,7 +492,22 @@ export class ClientActions {
     const overview=await this.spatialStatus(false,signal);
     return {sequence:this.discoveries.sequence,environment:overview.environment,updates:this.discoveries.since(since)};
   }
-  async execute(name, args = {}, { signal, remainingMs = () => 300000 } = {}) {
+  // Every tool call goes through here so the per-world action log can say who made it
+  // (executor model, developer hook or an outside MCP client) and how it ended.
+  async execute(name, args = {}, options = {}) {
+    const log = this.actionLog || this.store?.actionLog;
+    const started = Date.now();
+    const source = options.source || "mcp-client";
+    try {
+      const result = await this.executeTool(name, args, options);
+      log?.append({ source, kind: "tool", tool: name, args, ms: Date.now() - started, ...summarizeToolResult(result) });
+      return result;
+    } catch (error) {
+      log?.append({ source, kind: "tool", tool: name, args, ms: Date.now() - started, state: options.signal?.aborted || error?.name === "AbortError" ? "cancelled" : "error", reason: error?.code, message: String(error?.message || error).slice(0, 200) });
+      throw error;
+    }
+  }
+  async executeTool(name, args = {}, { signal, remainingMs = () => 300000 } = {}) {
     args=this.normalizeArgs(name,args);
     if (this.active && !this.isReadOnly(name))
       throw new ServiceError("GAME_BUSY", "GAME_BUSY：已有任务正在控制角色。");

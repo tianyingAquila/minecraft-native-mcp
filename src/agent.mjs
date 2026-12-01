@@ -263,6 +263,31 @@ export class Agent {
   abort() {
     this.controller?.abort();
   }
+  // The death screen blocks every tool until someone presses Respawn. Pressing it is not a decision,
+  // so the program does it before the turn and tells the model it just died (R14/R15 spent 18 calls on it).
+  async respawnIfDead() {
+    if (typeof this.mcp.bridge?.call !== "function" || typeof this.mcp.execute !== "function") return null;
+    let screen;
+    try {
+      screen = await this.mcp.bridge.call("screen.get", {}, { signal: this.controller.signal });
+    } catch {
+      this.controller.signal.throwIfAborted();
+      return null;
+    }
+    if (screen?.screen !== "death") return null;
+    try {
+      const result = await this.mcp.execute("close_game_screen", {}, {
+        signal: this.controller.signal,
+        remainingMs: () => this.store.remaining(),
+        source: "system",
+      });
+      this.store.event("角色死亡，程序已自动点击重生。");
+      return { respawned: result?.state === "succeeded" };
+    } catch (e) {
+      this.controller.signal.throwIfAborted();
+      return { respawned: false, error: e.code || e.message };
+    }
+  }
   async updateStatus() {
     const status = await this.mcp.status();
     this.runtime.observe(status);
@@ -279,6 +304,7 @@ export class Agent {
         return;
       }
       let phaseAt=Date.now();
+      const respawn = await this.respawnIfDead();
       const snapshot = await this.updateStatus();
       const discoveries=snapshot?.result?.situation?.spatial?.environment?.updates;
       if(discoveries)snapshot.result.situation.spatial.environment.updates=discoveries.filter(e=>!this.seenDiscoveries.has(e.id));
@@ -322,8 +348,13 @@ export class Agent {
             ) +
             "。请直接一次性调用 drop_items({ slots: [格号1, 格号2, ...] }) 或 drop_items({ items: [...] }) 把所有多余杂物一口气丢完！"
           : "";
+      const respawnLine = respawn
+        ? respawn.respawned
+          ? "\n【刚刚死亡】程序已自动点击重生，你现在在重生点，背包保留。先看清当前位置，再决定怎么回到刚才的目标。"
+          : "\n【刚刚死亡】自动重生没有成功（" + (respawn.error || "界面未关闭") + "），先调用 close_game_screen 重生。"
+        : "";
       const current =
-        "当前阶段目标（直播目标板持续显示，阶段未改变时不要重写）：" + this.store.goal + advisorLine + fullBagAlert + "\n当前真实游戏状态：\n" +
+        "当前阶段目标（直播目标板持续显示，阶段未改变时不要重写）：" + this.store.goal + advisorLine + fullBagAlert + respawnLine + "\n当前真实游戏状态：\n" +
         encodeObservation(snapshot) +
         '\n上一主要动作的真实反馈：'+JSON.stringify(this.feedback)+'\n当前是否适合轻量反应：'+reactionAllowed(this.feedback,snapshot)+
         "\n执行反馈（重复失败时必须先解决原因，不要重复开关同一容器）：" + JSON.stringify(this.progress.advice()) +
@@ -591,6 +622,7 @@ export class Agent {
       try { result = await this.mcp.execute(name, args, {
         signal: this.controller.signal,
         remainingMs: () => this.store.remaining(),
+        source: "executor",
       }); }
       catch(e){const cancelled=this.controller.signal.aborted||e.name==='AbortError';if(spoken){if(!cancelled)this.store.say(failureCommentary({message:e.message}),name);this.lastAction={id:randomUUID(),name,before:this.currentSnapshot,result:{state:cancelled?'cancelled':'failed',result:e.message,evidence:e.gameEvidence},at:Date.now()};}this.recordRecentAction(name,args,cancelled?'cancelled':'failed',Date.now()-started,e.message);this.store.event('游戏结果：'+name+(cancelled?' cancelled':' failed'));throw e;}
       finally {this.currentAction = null; this.store.performance.actionMs=Date.now()-started;this.store.performance.action=name;}

@@ -248,6 +248,9 @@ export class Minecraft {
           ) {
             this.store.deaths++;
             this.store.event("大肥鱼死亡，已保留背包；复活后会恢复辅助效果。");
+            this.store.actionLog?.append({ source: "game", kind: "death", text: line.replace(/^.*?\]: /, "") });
+          } else if (/DeepSeekFish has (made the advancement|completed the challenge|reached the goal)/.test(line)) {
+            this.store.actionLog?.append({ source: "game", kind: "advancement", text: line.replace(/^.*?\]: /, "") });
           }
         }
       };

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DATA, DEFAULTS, FIXED_NOTE, readSettings, saveSettings } from "./config.mjs";
 import {SetupState} from './setup-state.mjs';
+import {ActionLog} from './action-log.mjs';
 import {SUPPORTED_VERSIONS,validateWorldId} from './versions.mjs';
 import {
   PROVIDER_PRESETS,
@@ -14,6 +15,8 @@ export class Store {
   constructor({ persist = true } = {}) {
     this.persist = persist;
     this.settings = persist ? readSettings() : structuredClone(DEFAULTS);
+    // Durable per-world record of who changed the game (tools, instructions, developer hooks, deaths).
+    this.actionLog = persist ? new ActionLog({ world: () => this.settings.world }) : null;
     this.status = "idle";
     this.setup=new SetupState();this.environment=null;
     this.reason = "";
@@ -127,6 +130,14 @@ export class Store {
     };
     this.commanderLogs.push(entry);
     this.commanderLogs = this.commanderLogs.slice(-120);
+    // The console keeps only the latest 120 entries; the action log keeps every instruction for review.
+    this.actionLog?.append({
+      source: entry.kind === "human" ? "human" : "commander",
+      kind: "instruction",
+      by: entry.source,
+      decision: entry.decision,
+      text: entry.text || undefined,
+    });
     this.save();
     return entry;
   }

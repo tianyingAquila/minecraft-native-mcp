@@ -8,6 +8,7 @@ import {ClientBridge} from './client-bridge.mjs';
 import {Runtime} from './runtime.mjs';
 import {DATA} from './config.mjs';
 import {VisionDiagnostics,VISION_TOOL} from './vision.mjs';
+import {ActionLog} from './action-log.mjs';
 
 // stdout is exclusively MCP JSON-RPC. No DeepSeek request is made by this process.
 let runtime,actions;
@@ -19,11 +20,12 @@ if(launched){
   const file=process.env.FISH_BRIDGE_CONFIG||path.join(DATA,'native-client/config/mcpfabric.config.json');
   const config=JSON.parse(fs.readFileSync(file,'utf8'));
   if(config.host!=='127.0.0.1'||!config.requireAuth)throw Error('Authenticated loopback game bridge required');
-  actions=new ClientActions({bridge:new ClientBridge({url:'http://127.0.0.1:'+config.port,token:config.token}),store:{settings:{world:'external'},performance:{},event:()=>{}}});
+  actions=new ClientActions({bridge:new ClientBridge({url:'http://127.0.0.1:'+config.port,token:config.token}),store:{settings:{world:'external'},performance:{},event:()=>{}},actionLog:new ActionLog({world:'external'})});
   await actions.connect();
 }
 const vision=new VisionDiagnostics({capture:({signal})=>actions.bridge.call('fish.screenshot',{}, {signal})});
-const server=new Server({name:'minecraft-native-mcp',version:'0.1.0'},{capabilities:{tools:{}}});
+const {version}=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+const server=new Server({name:'minecraft-native-mcp',version},{capabilities:{tools:{}}});
 server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[...actions.tools(),VISION_TOOL].map(t=>({name:t.function.name,description:t.function.description,inputSchema:t.function.parameters}))}));
 server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
   try{
