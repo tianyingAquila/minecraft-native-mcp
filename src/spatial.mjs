@@ -125,7 +125,8 @@ export function spatialOverview(scan,{detail=false}={}) {
   };
   const seenBlocks=[...visible].flatMap(i=>{const c=data.readUInt16LE(i*2),entry=palette[c];if(!entry||entry.id==='minecraft:air')return [];const x=o[0]+i%s[0],z=o[2]+Math.floor(i/s[0])%s[2],y=o[1]+Math.floor(i/(s[0]*s[2]));return [{id:entry.id,x,y,z,distance:Math.hypot(x+.5-p.x,y+.5-p.eyeY,z+.5-p.z)}];});
   result.environment=describeEnvironment({biome:scan.biome,dimension:scan.dimension,player:p,openSky:scan.openSkyAtPlayer,blocks:seenBlocks});
-  if(!scan.openSkyAtPlayer&&p.y<63&&clearance>=4&&directions.filter(d=>d.widthAt2_6_12[1]>=5).length>=2)result.environment.landmarks.push({id:'open_cavern',label:'地下空间明显变开阔',evidence:[{at:result.origin,source:'local_geometry'}],note:'由可见高度和地面连通宽度测量，不证明具体洞穴类型或安全。'});
+  // The End/Nether never see the sky, so 'opened-up underground space' only means something in the overworld.
+  if(scan.dimension==='minecraft:overworld'&&!scan.openSkyAtPlayer&&p.y<63&&clearance>=4&&directions.filter(d=>d.widthAt2_6_12[1]>=5).length>=2)result.environment.landmarks.push({id:'open_cavern',label:'地下空间明显变开阔',evidence:[{at:result.origin,source:'local_geometry'}],note:'由可见高度和地面连通宽度测量，不证明具体洞穴类型或安全。'});
   if(detail){
     const included=new Set(visible);
     for(const n of queue)for(const y of [n.y-1,n.y,n.y+1])included.add(index(n.x,y,n.z));

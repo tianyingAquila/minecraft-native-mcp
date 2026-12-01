@@ -64,6 +64,49 @@ const server = http.createServer(async (req, res) => {
       );
       return json(res, 200, { ok: true, advisor, state: runtime.store.publicState() });
     }
+    // Developer test hooks (127.0.0.1 only, like the whole console): drive a test world directly
+    // without the executor AI. Used to iterate on single tools such as break_end_crystal.
+    if (url.pathname === "/api/dev" && req.method === "POST") {
+      const value = await body(req);
+      if (runtime.store.status === "running")
+        return json(res, 409, { error: "自主游玩进行中，先暂停再用测试接口。" });
+      if (value.action === "command") {
+        const lines = [];
+        const listener = (line) => lines.push(line);
+        (runtime.minecraft.lineListeners ||= new Set()).add(listener);
+        try {
+          for (const text of [].concat(value.commands || value.command || [])) runtime.minecraft.command(String(text));
+          await new Promise((r) => setTimeout(r, Math.min(3000, Number(value.waitMs) || 700)));
+        } finally {
+          runtime.minecraft.lineListeners.delete(listener);
+        }
+        return json(res, 200, { ok: true, lines: lines.slice(-40) });
+      }
+      if (value.action === "unfreeze") {
+        runtime.minecraft.resume();
+        await runtime.mcp.resume();
+        return json(res, 200, { ok: true });
+      }
+      if (value.action === "freeze") {
+        await runtime.mcp.freeze();
+        await runtime.minecraft.freeze();
+        return json(res, 200, { ok: true });
+      }
+      if (value.action === "bridge") {
+        const result = await runtime.mcp.bridge.call(String(value.method), value.params || {});
+        return json(res, 200, { ok: true, result });
+      }
+      if (value.action === "tool") {
+        const started = Date.now();
+        try {
+          const result = await runtime.mcp.execute(String(value.name), value.args || {}, { remainingMs: () => 280000 });
+          return json(res, 200, { ok: true, ms: Date.now() - started, result });
+        } catch (error) {
+          return json(res, 200, { ok: false, ms: Date.now() - started, error: error.message });
+        }
+      }
+      return json(res, 400, { error: "未知测试操作。" });
+    }
     if (url.pathname === "/api/commander/brief" && req.method === "GET") {
       const includeGodView = url.searchParams.get("scan") !== "0";
       const brief = await runtime.commander.buildBrief({ includeGodView });

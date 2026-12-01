@@ -80,6 +80,8 @@ dsh plugin --profile desktop add https://github.com/tianyingAquila/minecraft-nat
 
 2026-11-10：Minecraft 1.21.4 的九项受控阶段有实机通过记录，包括两种获取珍珠路线、裸水晶和铁栏杆水晶，以及自然落地时的一轮龙近战与撤离。龙战专项使用靠近龙头的起点，普通进场仍曾失败。细节见[分段验收](docs/compatibility.md#2026-11-10开发源码分段生存验收)。
 
-Windows x64为当前支持平台，DSH0.2.0-rc.2为本机验证版本。逐游戏版本的编译/真实启动/挖掘/截图证据见[兼容表](docs/compatibility.md)。自动测试、构建和打包通过后才生成发布产物；完整无人值守生存、连续长局与末影龙通关仍未验收。
+2026-12-01：Minecraft 1.21.4 双 AI 架构（执行者 + 上帝视角指挥者）在随机生存存档中实机走通全流程终局：12 眼激活末地门、过虚空桥上主岛、拆光 10/10 末地水晶（含铁笼塔与 40 格高塔四面围墙防击落）、无甲铁剑按外圈绕飞 + 落地进基岩坑输出击杀末影龙解锁 `[Free the End]`，并跃入中央返回传送门带 51 级经验安全回到主世界；同时补齐了 `fight_dragon` 外圈低头防对视末影人与 `cross_portal` 末地返回传送门跨碗沿直跳修复（均为开发源码，尚未打入旧发布包；全新随机存档单次无人值守从零通关仍待长局复验）。
+
+Windows x64为当前支持平台，DSH0.2.0-rc.2为本机验证版本。逐游戏版本的编译/真实启动/挖掘/截图证据见[兼容表](docs/compatibility.md)。自动测试、构建和打包通过后才生成发布产物。
 
 核心基于[mcpfabric](https://github.com/denfry/mcpfabric)和[Baritone](https://github.com/cabaletta/baritone)，鲸鱼素材来自[DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)。介绍结构参考[minecraft-mcp-server](https://github.com/yuniko-software/minecraft-mcp-server)。新增代码MIT许可，依赖许可见[第三方说明](THIRD_PARTY.md)。

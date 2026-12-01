@@ -7,9 +7,10 @@ import {recoverPosition} from '../src/recovery.mjs';
 import {dropItemsSafe} from '../src/drop.mjs';
 import {mineBlock} from '../src/mining.mjs';
 import {digToPosition} from '../src/dig-to.mjs';
-import {buildNetherPortal} from '../src/portals.mjs';
+import {buildNetherPortal,crossPortal} from '../src/portals.mjs';
 import {filterNavGuardEntities} from '../src/client-actions.mjs';
 import {filterAgentTools} from '../src/agent.mjs';
+import {fightDragon} from '../src/dragon.mjs';
 
 test('returnToSurface 在露天位置直接返回成功；在地下自动选安全方向挖阶梯直到露天',async()=>{
   let y=30;
@@ -494,4 +495,73 @@ test('filterNavGuardEntities 阻止寻路自动自卫误打僵尸猪灵/末影�
     {type:'minecraft:wither_skeleton',distance:2.9},
   ]);
   assert.deepEqual(filtered.map(e=>e.type),['minecraft:piglin_brute','minecraft:blaze','minecraft:wither_skeleton']);
+});
+
+test('fightDragon 外圈绕飞与逃龙息全程低头看地面避免对视末影人，遇地形卡住自动回退寻路绕障',async()=>{
+  const looks=[];
+  const navs=[];
+  let tick=0;
+  let pos={x:22.5,y:62,z:0.5};
+  const ac=new AbortController();
+  const call=async(method,args={})=>{
+    if(method==='player.getState')return {...pos,dimension:'minecraft:the_end',health:20,food:20,inLava:false,onGround:true};
+    if(method==='player.getInventory')return {hotbar:[{slot:0,id:'minecraft:iron_sword',maxDamage:250,damage:10}],main:[],selectedSlot:0};
+    if(method==='fish.probeBlocks'){
+      return {blocks:args.positions.map(p=>{
+        const solid=p.y<=61;
+        return {...p,loaded:true,air:!solid,fluid:false,collision:solid,fullSupport:solid,id:solid?'minecraft:end_stone':'minecraft:air'};
+      })};
+    }
+    if(method==='fish.dragonState'){
+      tick++;
+      // First 2 ticks: normal moving ring; tick 3: inside breath cloud; ticks 4..12: stalled at same pos -> trigger Baritone fallback
+      if(tick===2)pos={x:21.5,y:62,z:2.5};
+      if(tick>=13)return {found:true,uuid:'dragon-1',health:0,dying:true,sitting:false,head:{x:0,y:85,z:0},clouds:[]};
+      return {
+        found:true,uuid:'dragon-1',health:120,dying:false,sitting:false,
+        head:{x:0,y:85,z:0},
+        clouds:tick===3?[{x:pos.x,y:pos.y,z:pos.z,radius:3}]:[],
+      };
+    }
+    if(method==='control.lookAt'){looks.push(args);return {};}
+    if(method==='fish.navigate'){navs.push(args);return {};}
+    return {};
+  };
+  const res=await fightDragon({seconds:10,weapon:'auto'},{call,signal:ac.signal});
+  assert.equal(res.reason,'dragon_death_observed');
+  assert.ok(looks.length>=3,'ring and breath dodge should steer camera');
+  assert.ok(looks.every(l=>l.y<pos.y-1.5),'all ring/dodge looks must stay pitched down below player feet to avoid Enderman eye contact');
+  assert.ok(res.breathDodges>=1,'should dodge breath cloud');
+  assert.ok(navs.length>=1,'should fall back to Baritone navigation when ring movement stalls');
+});
+
+test('crossPortal 在末地穿越返回传送门时绕过 Baritone 拒绝，直接按键跨碗沿跳入并关闭终末之诗回到主世界',async()=>{
+  let dim='minecraft:the_end';
+  let pos={x:4.5,y:65,z:1.2};
+  let jumped=false;
+  let navCalls=0;
+  let closeCalls=0;
+  const call=async(method,args={})=>{
+    if(method==='player.getState')return {...pos,dimension:dim,health:20,inLava:false,onGround:true};
+    if(method==='fish.probeBlocks')return {blocks:[{x:1,y:64,z:0,loaded:true,id:'minecraft:end_portal'}]};
+    if(method==='fish.navigate'){navCalls++;return {};}
+    if(method==='control.setInput'&&args.forward&&args.jump){
+      jumped=true;
+      pos={x:1.5,y:64,z:0.5};
+      return {};
+    }
+    if(method==='screen.close'){
+      closeCalls++;
+      if(jumped)dim='minecraft:overworld';
+      return {};
+    }
+    return {};
+  };
+  const res=await crossPortal({x:1,y:64,z:0},{call});
+  assert.equal(res.status,'succeeded');
+  assert.equal(res.from,'minecraft:the_end');
+  assert.equal(res.to,'minecraft:overworld');
+  assert.equal(jumped,true);
+  assert.equal(navCalls,0,'near the fountain rim should jump directly without Baritone');
+  assert.ok(closeCalls>=2,'should close credits/win screen when returning to Overworld');
 });

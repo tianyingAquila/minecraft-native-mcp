@@ -1225,7 +1225,8 @@ test("pillar(down) 略微偏离方块中心时自动居中并拆柱下降；brea
   let pPos = { x: 45.92, y: 76, z: 2.15 };
   let blockY75Broken = false;
   const pillarCall = async (method, params = {}) => {
-    if (method === "player.getState") return { ...pPos, dimension: "minecraft:the_end", onGround: true, health: 20, inLava: false };
+    // Health 8 after a crystal blast: descending must still work so the player is not stranded on the pillar top (R12 death).
+    if (method === "player.getState") return { ...pPos, dimension: "minecraft:the_end", onGround: true, health: 8, inLava: false };
     if (method === "fish.navigate") { pPos = { x: params.x, y: params.y, z: params.z }; return {}; }
     if (method === "fish.probeBlocks") {
       return {
@@ -1288,4 +1289,41 @@ test("pillar(down) 略微偏离方块中心时自动居中并拆柱下降；brea
   assert.equal(shieldPlaced, true);
   assert.equal(cRes.status, "succeeded");
   assert.equal(cRes.destroyed, true);
+});
+
+test("pillar(up, enclose) 爬柱时逐层四面围墙防龙击落，只在最后两层朝水晶一侧留空", async () => {
+  const placed = new Map();
+  const key = (p) => `${p.x},${p.y},${p.z}`;
+  let state = { x: 10.5, y: 60, z: 10.5, onGround: true };
+  let level = 60;
+  const solid = (p) => p.y < 60 || placed.has(key(p));
+  const call = async (method, params = {}) => {
+    if (method === "player.getState") return { ...state, dimension: "minecraft:the_end", health: 20, inLava: false };
+    if (method === "player.getInventory") return { hotbar: [{ slot: 1, id: "minecraft:cobblestone", count: 64 }], main: [] };
+    if (method === "control.setInput" && params.jump) { state = { ...state, y: level + 1.1, onGround: false }; return {}; }
+    if (method === "fish.placeBlock") {
+      const cell = { x: params.x, y: params.y + 1, z: params.z };
+      placed.set(key(cell), true);
+      if (cell.x === 10 && cell.z === 10) { level = cell.y + 1; state = { ...state, y: level, onGround: true }; }
+      return {};
+    }
+    if (method === "fish.probeBlocks") {
+      return {
+        blocks: params.positions.map((p) =>
+          solid(p)
+            ? { ...p, id: "minecraft:cobblestone", loaded: true, air: false, fullSupport: true, collision: true, fluid: false, falling: false }
+            : { ...p, id: "minecraft:air", loaded: true, air: true, fullSupport: false, collision: false, fluid: false }),
+      };
+    }
+    return {};
+  };
+  const res = await pillar({ direction: "up", height: 3, enclose: true, openToward: { x: 13.5, z: 10.5 } }, { call });
+  assert.equal(res.status, "succeeded");
+  assert.equal(res.advanced, 3);
+  for (const y of [60, 61, 62, 63, 64]) {
+    for (const [x, z] of [[9, 10], [10, 11], [10, 9]]) assert.ok(placed.has(`${x},${y},${z}`), `wall ${x},${y},${z}`);
+    // Crystal side: walled on the way up, open only at the final feet/head levels (63, 64).
+    assert.equal(placed.has(`11,${y},10`), y < 63, `crystal side at y=${y}`);
+  }
+  assert.equal(res.walls, 18);
 });

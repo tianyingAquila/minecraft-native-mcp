@@ -1,5 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {pillar} from './end-build.mjs';
+import {pillar, arrivalShelter} from './end-build.mjs';
 import {mineBlock} from './mining.mjs';
 
 const obsidian = 'minecraft:obsidian';
@@ -257,7 +257,16 @@ export async function crossPortal({x,y,z}, {call,signal}) {
   const portalId=blocks.blocks[0]?.id;
   if (![portal,'minecraft:end_portal'].includes(portalId)) throw Error('目标格不是已激活的传送门。');
   await call('screen.close');
-  if(portalId==='minecraft:end_portal'&&initial.dimension==='minecraft:overworld') return jumpIntoEndPortal(pos,initial,{call,signal});
+  if(portalId==='minecraft:end_portal'&&initial.dimension==='minecraft:overworld') {
+    const result=await jumpIntoEndPortal(pos,initial,{call,signal});
+    // Three deaths (R12/R13/R14) came seconds after arriving on the floating obsidian platform: the dragon
+    // knocks the player into the void. Wall in the arrival spot at once, leaving only the island side open.
+    if(result.status==='succeeded'&&result.to==='minecraft:the_end') result.shelter=await arrivalShelter({call,signal}).catch(error=>({error:error.message}));
+    return result;
+  }
+  if(portalId==='minecraft:end_portal'&&initial.dimension==='minecraft:the_end') {
+    return jumpIntoEndExitPortal(pos,initial,{call,signal});
+  }
   await call('fish.navigate',{x:pos.x+.5,y:pos.y,z:pos.z+.5,reach:.45});
   const until = Date.now()+22000;
   try {
@@ -345,6 +354,52 @@ async function jumpIntoEndPortal(pos,initial,{call,signal}) {
     }
     return {status:'interrupted',reason:'end_portal_dimension_unchanged'};
   } finally {await call('fish.cancel').catch(()=>{});}
+}
+
+async function jumpIntoEndExitPortal(pos,initial,{call,signal}) {
+  const target={x:pos.x+.5,y:pos.y,z:pos.z+.5};
+  const receipt=state=>({status:'succeeded',from:initial.dimension,to:state.dimension,arrival:{x:state.x,y:state.y,z:state.z}});
+  try {
+    if(Math.hypot(initial.x-target.x,initial.z-target.z)>4.2) {
+      await call('fish.navigate',{x:target.x,y:target.y+1,z:target.z,reach:3.5});
+      const nearUntil=Date.now()+10000;
+      while(Date.now()<nearUntil) {
+        const state=await call('player.getState');
+        if(state.dimension!==initial.dimension)return receipt(state);
+        if(state.health<=8||state.inLava)return {status:'interrupted',reason:'player_danger'};
+        if(Math.hypot(state.x-target.x,state.z-target.z)<=4.2)break;
+        await delay(150,undefined,{signal});
+      }
+      await call('fish.cancel').catch(()=>{});
+    }
+    const start=await call('player.getState');
+    if(start.dimension!==initial.dimension)return receipt(start);
+    // Baritone refuses to pathfind onto minecraft:end_portal; hop the 1-block bedrock rim directly via keys.
+    await call('control.lookAt',{x:target.x,y:target.y+.2,z:target.z});
+    await call('control.setInput',{forward:true,jump:true,sprint:false,sneak:false});
+    const jumpUntil=Date.now()+3500;
+    while(Date.now()<jumpUntil) {
+      const state=await call('player.getState');
+      if(state.dimension!==initial.dimension)return receipt(state);
+      if(state.health<=8||state.inLava)return {status:'interrupted',reason:'player_danger'};
+      if(Math.hypot(state.x-target.x,state.z-target.z)<.7&&Math.abs(state.y-target.y)<=1.2)break;
+      await call('control.lookAt',{x:target.x,y:target.y+.2,z:target.z}).catch(()=>{});
+      await delay(80,undefined,{signal});
+    }
+    await call('control.stop').catch(()=>{});
+    const transferUntil=Date.now()+8000;
+    while(Date.now()<transferUntil) {
+      // Dismiss the End poem / credits screen if the first victory triggers WinScreen before respawning in Overworld.
+      await call('screen.close').catch(()=>{});
+      const state=await call('player.getState');
+      if(state.dimension!==initial.dimension)return receipt(state);
+      await delay(250,undefined,{signal});
+    }
+    return {status:'interrupted',reason:'end_portal_dimension_unchanged'};
+  } finally {
+    await call('control.stop').catch(()=>{});
+    await call('fish.cancel').catch(()=>{});
+  }
 }
 
 export async function activateEndPortal({x,y,z}, {call,signal}) {

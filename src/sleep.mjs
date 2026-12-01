@@ -19,6 +19,31 @@ const bedCount = (inv) => [...(inv.hotbar || []), ...(inv.main || [])].filter((s
 const freeCell = (b) => Boolean(b?.loaded && !b.collision && !b.fluid && !/fire|portal|lava/.test(String(b.id || '')));
 const solidFloor = (b) => Boolean(b?.loaded && b.fullSupport && !b.fluid && !b.falling && !/lava|magma|fire|campfire/.test(String(b.id || '')));
 
+// Search a 7x7 area on the player's level for a stand cell with a 2-cell bed strip next to it.
+async function findNearbyBedSpot(call, px, py, pz) {
+  const cells = [];
+  for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) cells.push({ x: px + dx, z: pz + dz });
+  const levels = [py - 1, py, py + 1];
+  const positions = cells.flatMap((c) => levels.map((y) => ({ x: c.x, y, z: c.z })));
+  const found = [];
+  for (let i = 0; i < positions.length; i += 63) {
+    found.push(...((await call('fish.probeBlocks', { positions: positions.slice(i, i + 63) })).blocks || []));
+  }
+  const grid = new Map();
+  cells.forEach((c, i) => grid.set(`${c.x},${c.z}`, { floor: found[i * 3], feet: found[i * 3 + 1], head: found[i * 3 + 2] }));
+  const flat = (x, z) => { const g = grid.get(`${x},${z}`); return g && solidFloor(g.floor) && freeCell(g.feet); };
+  const standable = (x, z) => flat(x, z) && freeCell(grid.get(`${x},${z}`).head);
+  const spots = [];
+  for (const c of cells) {
+    if (!standable(c.x, c.z)) continue;
+    if (DIRS.some(([dx, dz]) => flat(c.x + dx, c.z + dz) && flat(c.x + 2 * dx, c.z + 2 * dz))) {
+      spots.push({ x: c.x, y: py, z: c.z, d: Math.hypot(c.x - px, c.z - pz) });
+    }
+  }
+  spots.sort((a, b) => a.d - b.d);
+  return spots[0] || null;
+}
+
 /**
  * Place a carried bed beside the player, sleep through the night, and (unless
  * keep:true) break the bed again so it travels with the player. Only for the
@@ -44,15 +69,37 @@ export async function sleepInBed(args = {}, { call, signal, dayTime, place, now 
     }
   }
 
-  const px = Math.floor(self.x), py = Math.floor(self.y), pz = Math.floor(self.z);
-  const layouts = DIRS.map(([dx, dz]) => ({ dx, dz, foot: { x: px + dx, y: py, z: pz + dz }, head: { x: px + 2 * dx, y: py, z: pz + 2 * dz } }));
-  const probes = layouts.flatMap(({ foot, head }) => [foot, { ...foot, y: py - 1 }, head, { ...head, y: py - 1 }]);
-  const blocks = (await call('fish.probeBlocks', { positions: probes })).blocks || [];
-  const layout = layouts.find((_, i) => {
-    const [foot, footFloor, head, headFloor] = blocks.slice(i * 4, i * 4 + 4);
-    return freeCell(foot) && solidFloor(footFloor) && freeCell(head) && solidFloor(headFloor);
-  });
-  if (!layout) return { status: 'interrupted', reason: 'no_bed_space', message: '身边四个方向都没有连续两格实心平地放床；挪到平地再试。' };
+  let px = Math.floor(self.x), py = Math.floor(self.y), pz = Math.floor(self.z);
+  const findLayout = async () => {
+    const layouts = DIRS.map(([dx, dz]) => ({ dx, dz, foot: { x: px + dx, y: py, z: pz + dz }, head: { x: px + 2 * dx, y: py, z: pz + 2 * dz } }));
+    const probes = layouts.flatMap(({ foot, head }) => [foot, { ...foot, y: py - 1 }, head, { ...head, y: py - 1 }]);
+    const blocks = (await call('fish.probeBlocks', { positions: probes })).blocks || [];
+    return layouts.find((_, i) => {
+      const [foot, footFloor, head, headFloor] = blocks.slice(i * 4, i * 4 + 4);
+      return freeCell(foot) && solidFloor(footFloor) && freeCell(head) && solidFloor(headFloor);
+    });
+  };
+  let layout = await findLayout();
+  let movedTo = null;
+  if (!layout) {
+    // Cramped spots (stronghold stairs, portal rooms): look for a flat 3-cell strip within 3 blocks and walk there.
+    const spot = await findNearbyBedSpot(call, px, py, pz);
+    if (spot) {
+      await call('fish.navigate', { x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5, reach: 0.35 }).catch(() => {});
+      const until = now() + 6000;
+      while (now() < until) {
+        const s = await call('player.getState');
+        if (s.onGround && Math.floor(s.x) === spot.x && Math.floor(s.z) === spot.z && Math.abs(s.y - spot.y) < 0.2) break;
+        await sleep(120);
+      }
+      await call('fish.cancel').catch(() => {});
+      const moved = await call('player.getState');
+      px = Math.floor(moved.x); py = Math.floor(moved.y); pz = Math.floor(moved.z);
+      movedTo = { x: px, y: py, z: pz };
+      layout = await findLayout();
+    }
+  }
+  if (!layout) return { status: 'interrupted', reason: 'no_bed_space', ...(movedTo ? { movedTo } : {}), message: '身边3格内都没有连续三格（站位+床两格）实心平地放床。挪到平坦地面（例如门厅地板中央）再试；没设成重生点前不要拆旧床、不要进末地。' };
 
   await call('control.lookAt', { x: layout.foot.x + 0.5, y: py, z: layout.foot.z + 0.5 });
   await place({ x: layout.foot.x, y: layout.foot.y, z: layout.foot.z, item: bedStack.id });
@@ -78,9 +125,18 @@ export async function sleepInBed(args = {}, { call, signal, dayTime, place, now 
   await sleep(120);
 
   const clickBed = async () => {
+    // A bed is only 9/16 high: aiming at the "up" face (the top of a full block) can sail over it
+    // ("obstructed; first hit nothing", R14). Fall back to aiming at the bed's middle, then at its other half.
     let last = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      last = await call('fish.useBlock', { ...bed, face: 'up' });
+    const tries = [{ ...bed, face: 'up' }, { ...bed }, { ...head }];
+    for (const target of tries) {
+      try {
+        last = await call('fish.useBlock', target);
+      } catch (error) {
+        signal?.throwIfAborted();
+        last = { result: error.message };
+        continue;
+      }
       const r = String(last?.result || '');
       if (/SUCCESS|CONSUME|swingSource/i.test(r)) return { ok: true, result: r };
       await sleep(200);

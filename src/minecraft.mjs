@@ -242,7 +242,7 @@ export class Minecraft {
             resolve();
           }
           if (
-            /DeepSeekFish.*(was slain|was blown|was doomed|was killed|was shot|was fireballed|was burnt|was struck|was squashed|was pummeled|fell|drowned|burned|tried to|hit the ground|died|withered|suffocated|starved|experienced kinetic|walked into|went up in flames)/.test(
+            /DeepSeekFish.*(was slain|was blown|was doomed|was killed|was shot|was fireballed|was burnt|was struck|was squashed|was pummeled|fell|drowned|burned|tried to|hit the ground|died|withered|suffocated|starved|experienced kinetic|walked into|went up in flames|didn't want to live|left the confines|was impaled|was skewered|was stung|was poked|was pricked|was frozen|froze to death|was obliterated|was squished|was smashed|was roasted|was speared|was stabbed|was sniped|discovered the floor was lava)/.test(
               line,
             )
           ) {

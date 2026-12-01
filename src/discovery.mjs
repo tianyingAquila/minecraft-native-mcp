@@ -24,7 +24,7 @@ export function describeEnvironment({biome,dimension,player,openSky,blocks}){
  if(has('spawner')&&has('mossy_cobblestone'))add('dungeon','疑似刷怪地牢',['spawner','mossy_cobblestone'],'可见刷怪笼与苔石，先查看敌人与安全位置。');
  const landmarks=[['container',/^(chest|trapped_chest|barrel)$/,'可见容器'],['spawner',/^(spawner|trial_spawner)$/,'可见刷怪笼'],['portal',/^(end_portal_frame|nether_portal)$/,'可见传送门相关方块']].flatMap(([id,pattern,label])=>has(pattern)?[{id,label,evidence:evidence([pattern])}]:[]);
  return {biome:biome&&biome!=='unknown'?{id:biome,name:BIOMES[biome]||biome,source:'client_biome_registry'}:null,
-  dimension,underground:!openSky&&player.y<63,candidates,landmarks,
+  dimension,underground:dimension==='minecraft:overworld'&&!openSky&&player.y<63,candidates,landmarks,
   note:'群系是角色当前位置的真实客户端数据；结构名称仅为可见特征推断，不能据此宣布结构已完整确认。隔墙和未加载区域不参与判断。'};
 }
 

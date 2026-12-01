@@ -147,7 +147,7 @@ export class Agent {
       args: summaryArgs,
       state,
       ms,
-      ...(detail ? { detail: String(detail).slice(0, 120) } : {}),
+      ...(detail ? { detail: String(detail).slice(0, 300) } : {}),
     });
     if (this.recentActionLog.length > 40) {
       this.recentActionLog = this.recentActionLog.slice(-40);
@@ -605,6 +605,14 @@ export class Agent {
         Number.isFinite(rObj.killedEndermen) ? `kills=${rObj.killedEndermen}` : '',
         Number.isFinite(rObj.goldSpent) ? `gold-${rObj.goldSpent} gained+${rObj.gained ?? 0}` : '',
         Number.isFinite(rObj.completedSteps) ? `steps=${rObj.completedSteps}` : '',
+        // End tools: let the commander see what actually happened on the pillar.
+        Number.isFinite(rObj.healthBefore) && Number.isFinite(rObj.healthAfter) ? `hp ${Math.round(rObj.healthBefore)}→${Math.round(rObj.healthAfter)}` : '',
+        (rObj.approach || rObj.climb) ? `climb=${(rObj.approach || rObj.climb).advanced ?? '?'}${Number.isFinite((rObj.approach || rObj.climb).walls) ? ` walls=${(rObj.approach || rObj.climb).walls}` : ''}` : '',
+        name === 'pillar' && Number.isFinite(rObj.walls) ? `walls=${rObj.walls}` : '',
+        rObj.descent ? `down=${rObj.descent.advanced ?? 0}` : '',
+        rObj.retreat ? `retreat=${rObj.retreat.advanced ?? rObj.retreat.reason}` : '',
+        (rObj.approach?.wallErrors || rObj.climb?.wallErrors || rObj.wallErrors)?.[0] ? `wallErr=${(rObj.approach?.wallErrors || rObj.climb?.wallErrors || rObj.wallErrors)[0]}` : '',
+        rObj.warning ? '仍在高处' : '',
       ].filter(Boolean).join(' | ');
       this.recordRecentAction(name,args,result?.state||'unknown',Date.now()-started,metricBits);
       if(result.state==='failed'&&spoken)this.store.say(failureCommentary(result),name);

@@ -9,7 +9,7 @@ import {gameWorldName} from './versions.mjs';
 import {randomUUID} from 'node:crypto';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const DEFAULT_CLIENT_OPTIONS =
-  'lang:zh_cn\npauseOnLostFocus:false\nrenderDistance:8\nsimulationDistance:6\nmaxFps:60\nenableVsync:false\ninactivityFpsLimit:"minimized"\nfullscreen:false\nsoundCategory_music:0.0\ngamma:1.0\ntutorialStep:none\n';
+  'lang:zh_cn\nautoJump:false\npauseOnLostFocus:false\nrenderDistance:8\nsimulationDistance:6\nmaxFps:60\nenableVsync:false\ninactivityFpsLimit:"minimized"\nfullscreen:false\nsoundCategory_music:0.0\ngamma:1.0\ntutorialStep:none\n';
 
 export function ensureSmoothClientOptions(gameDir) {
   const optionsPath = path.join(gameDir, "options.txt");
@@ -21,7 +21,10 @@ export function ensureSmoothClientOptions(gameDir) {
   const before = fs.readFileSync(optionsPath, "utf8");
   let after = before
     .replace(/^inactivityFpsLimit:.*$/m, 'inactivityFpsLimit:"minimized"')
-    .replace(/^enableVsync:true$/m, "enableVsync:false");
+    .replace(/^enableVsync:true$/m, "enableVsync:false")
+    // Auto-jump makes "hold forward" hop up one-block steps (e.g. out of the End fountain bowl).
+    .replace(/^autoJump:true$/m, "autoJump:false");
+  if (!/^autoJump:/m.test(after)) after = after.replace(/\r?\n?$/, "\n") + "autoJump:false\n";
   if (!/^inactivityFpsLimit:/m.test(after)) {
     after = after.replace(/\r?\n?$/, "\n") + 'inactivityFpsLimit:"minimized"\n';
   }

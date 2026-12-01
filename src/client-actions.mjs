@@ -90,9 +90,9 @@ const xyz = {
 const CUSTOM = [
   {name:'activate_end_portal',description:'在已找到的末地门旁，指定一格门框或内部中心坐标。检查12格门框，安全靠近并补上实际缺少的眼睛，确认门已开启后返回入口。',inputSchema:schema(xyz,['x','y','z'])},
   {name:'pillar',description:'原地逐格跳放普通方块搭高，或逐格拆除连续普通柱子下降。检查净空、支撑、实际高度和危险，限48格。先走到计划起点中央。',inputSchema:schema({direction:{type:'string',enum:['up','down']},height:{type:'integer',minimum:1,maximum:48}},['direction','height'])},
-  {name:'break_end_crystal',description:'拆一颗已观察的水晶。先走到与水晶水平相邻的稳固柱脚，程序可自动搭高到有遮挡的攻击高度、检查眼前栏杆并尝试原路下降。先只传uuid。bar与cover仅用于已确认的铁栏杆坐标或可放遮挡的空格。过远、遮挡不足时返回原因。',inputSchema:schema({uuid:{type:'string'},bar:schema(xyz,['x','y','z']),cover:schema(xyz,['x','y','z'])},['uuid'])},
+  {name:'break_end_crystal',description:'拆一颗已观察的水晶。在水晶水平15格内的末地地面上直接调用即可（不要自己travel_to去猜柱脚坐标，那多半在黑曜石柱体里走不到），程序会自己走到柱边、边搭高边在三侧围墙防龙击落、到遮挡高度开栏杆拆水晶后自动下柱；中途失败也会先退回地面。先只传uuid。bar与cover仅用于已确认的铁栏杆坐标或可放遮挡的空格。过远、遮挡不足时返回原因。',inputSchema:schema({uuid:{type:'string'},bar:schema(xyz,['x','y','z']),cover:schema(xyz,['x','y','z'])},['uuid'])},
   {name:'bridge_gap',description:'沿绝对方向搭一段同高度短桥，使用背包现有普通方块。潜行到边缘、确认每格支撑再走过去；遇阻、缺材料、失足或危险停止。用于有明确目的地的虚空/峡谷隔断。',inputSchema:schema({direction:{type:'string',enum:['north','south','east','west']},length:{type:'integer',minimum:1,maximum:16}},['direction','length'])},
-  {name:'fight_dragon',description:'在末地中央附近从安全地面等待一轮末影龙落地，接近真实龙头并按冷却近战，起飞或遇危险后撤回出发点。返回实测扣血与撤离结果。weapon可用auto或已有近战武器。',inputSchema:schema({seconds:{type:'integer',minimum:10,maximum:120},weapon:{type:'string'}})},
+  {name:'fight_dragon',description:'水晶全部拆完后在末地中央基岩台座附近（40格内）调用：龙在天上时程序绕台座跑半径22格的圈、遇龙息直接冲出、饿了且龙远时自动吃东西；龙完全落地后冲进中央基岩坑里，面朝龙头一直贴着坑靠外的边缘连续砍（够不到头就砍龙身，每刀约2.5血），龙起飞或自己血量≤10就回外圈。一次最多240秒，龙没死就再调用。背包带食物、近战武器',inputSchema:schema({seconds:{type:'integer',minimum:10,maximum:240},weapon:{type:'string'}})},
   {name:'build_nether_portal',description:'在手边的四格平地建造并点燃地狱门。x/y/z是最下方转角，沿axis正方向展开四格。需10块普通黑曜石（需用钻石镐开采，铁镐不掉落黑曜石）、7块普通建筑块、镐和打火石，已有正确部分可续建。门框侧面留两格平地搭脚手。确认紫色门面后返回入口。',inputSchema:schema({...xyz,axis:{type:'string',enum:['x','z']}},['x','y','z','axis'])},
   {name:'cross_portal',description:'走进指定的已激活传送门并等待实际维度变化。传送成功后返回抵达坐标；用已观察到的传送门方块坐标，刚穿过门需注意冷却。',inputSchema:schema(xyz,['x','y','z'])},
   {name:'locate_resource',description:'辅助查找最近矿石(iron_ore/diamond_ore/gold_ore/coal_ore/obsidian/ancient_debris，矿透精确三维坐标与矿脉大小)、岩浆湖、地狱堡垒、烈焰人刷怪笼、村庄、废弃传送门、末地要塞、末地传送门，或已加载的成年猪灵/烈焰人/末影人。找铁/钻石/黑曜石直接查后配dig_to_position直达采矿；找末地门先stronghold再end_portal；找烈焰人先nether_fortress再blaze_spawner。',inputSchema:schema({target:{type:'string',enum:['iron_ore','diamond_ore','gold_ore','coal_ore','obsidian','ancient_debris','lava_lake','nether_fortress','blaze_spawner','village','ruined_portal','stronghold','end_portal','piglin','blaze','enderman']},radius:{type:'integer',minimum:16,maximum:256},structureChunks:{type:'integer',minimum:1,maximum:64}},['target'])},
@@ -105,7 +105,7 @@ const CUSTOM = [
   {name:'inspect_space',description:'刷新以角色为中心16格、上下12格的空间简报，并读取北上东右的多高度ASCII切片。平时每轮已自动给空间摘要；遇到复杂洞穴、分岔、跨层或不清楚如何绕行时按需调用，非截图、不转头。仅射线可见表面与保守地面连通估计，?不等于墙；候选通路不保证可直接走到。',inputSchema:schema()},
   {name:'dig_tunnel',description:'连续开凿一小段1格宽、2格高矿道并实际走入，每次1–12格、最多90秒。direction为绝对方位north/south/east/west；slope为level水平、down每格下降一级、up每格上升一级（自行清理头顶并跳上台阶）。模型决定方向、长度与继续时机；程序逐格真实检查、挖掘和前进，不逐格请求模型。遇到水/岩浆、敌人、受伤、断崖、落沙、工具将坏、卡住或未加载时提前停止，结果包含实际推进格数和中断原因。用于普通实心地面的阶梯出入，不用于游泳、垂直井或自动找钻石；矿石批量采集用collect_blocks，单格精确清障用mine_block。',inputSchema:schema({direction:{type:'string',enum:['north','south','east','west']},length:{type:'integer',minimum:1,maximum:12},slope:{type:'string',enum:['level','down','up']}},['direction','length'])},
   {name:'place_block_at',description:'在指定空位放置方块；x/y/z是新方块最终占据的空气或可替换格（支持替换水、岩浆、草、薄雪等），不是承托方块。可选item指定背包中方块ID自动切到手中；不传则用当前手持方块。',inputSchema:schema({...xyz,item:{type:'string'}},['x','y','z'])},
-  {name:'sleep_in_bed',description:'仅主世界夜晚可用：把背包里的床放在身旁平地、躺下跳过夜晚（夜里刷怪是长途赶路最大的死因），默认睡醒后自动拆床收回继续带走；keep:true则把床留在原地当重生点（到末地门外时用）。附近9格有怪会被拒绝，先清怪或围墙。下界/末地严禁用床。',inputSchema:schema({keep:{type:'boolean'},seconds:{type:'integer',minimum:8,maximum:30}})},
+  {name:'sleep_in_bed',description:'仅主世界夜晚可用：把背包里的床放在身旁平地、躺下跳过夜晚（夜里刷怪是长途赶路最大的死因），默认睡醒后自动拆床收回继续带走；keep:true则把床留在原地当重生点（白天也能只设重生点；到达末地门所在门厅后在传送门旁用，死后直接在门旁复活）。附近9格有怪会被拒绝，先清怪或围墙。下界/末地严禁用床。',inputSchema:schema({keep:{type:'boolean'},seconds:{type:'integer',minimum:8,maximum:30}})},
   {name:'mine_block',description:'挖开指定的单个已观察方块，例如挡路石墙。正常生存挖掘、工具和距离限制生效，不保证掉落已捡到；不要向未观察坐标盲挖。',inputSchema:schema(xyz,['x','y','z'])},
   {name:'wait_for_game',description:'只在确有短时熔炼/冷却等需要时等待1–5秒，危险时提前结束。不能连续站着等天亮或用等待逃避任务；自主模式连续两次后必须选择实际任务。',inputSchema:schema({seconds:{type:'integer',minimum:1,maximum:5}},['seconds'])},
   {name:'recover_position',description:'卡在原地或水下溺水时脱困：若处于水中或氧气不足，程序会持续按住跳跃上浮换气并尝试上岸（低血也可用）；在陆地卡住时核验附近两格安全通路并短距离挪动。',inputSchema:schema()},
@@ -549,6 +549,9 @@ export class ClientActions {
         let parsed = def.validator.parse(args);
         let craftTargetId = null;
         let craftBeforeCount = 0;
+        // A sneak key left held by an earlier action makes the crafting-table right-click place a block instead
+        // ("Stop sneaking first", R14c). Release every movement key before crafting.
+        if (name === 'craft_item') await this.bridge.call('control.stop', {}, { signal: combined }).catch(() => {});
         if (name === 'craft_item' && typeof parsed.item === 'string') {
           const shortItem = parsed.item.replace(/^minecraft:/, '');
           if (shortItem === 'bed') {
@@ -591,11 +594,32 @@ export class ClientActions {
         }
         if (JOBS.has(name)) {
           let job = this.rt.jobs.get(undefined, this.session.id);
+          // Long travel jobs may legitimately run for minutes; only hand control back when the player
+          // stops moving (pathing stuck) or after a generous hard cap.
+          const travelGuard = name === 'travel_to' ? {
+            until: Date.now() + 240000,
+            stillSince: Date.now(), last: null, lastCheck: 0,
+          } : null;
           while (job?.state === "running") {
             combined.throwIfAborted();
             if (remainingMs() <= 0)
               throw new DOMException("本场时长已到", "AbortError");
             job = await this.rt.jobs.wait(job.id, 1000, this.session.id);
+            if (travelGuard && job?.state === 'running' && Date.now() - travelGuard.lastCheck >= 3000) {
+              travelGuard.lastCheck = Date.now();
+              const st = await this.bridge.call('player.getState', {}, { signal: combined }).catch(() => null);
+              if (st) {
+                const moved = !travelGuard.last || Math.hypot(st.x - travelGuard.last.x, st.y - travelGuard.last.y, st.z - travelGuard.last.z) > 1.5;
+                if (moved) { travelGuard.last = { x: st.x, y: st.y, z: st.z }; travelGuard.stillSince = Date.now(); }
+              }
+              const stalled = Date.now() - travelGuard.stillSince > 35000;
+              if (stalled || Date.now() > travelGuard.until) {
+                await this.rt.jobs.cancelOwnedBy(this.session.id);
+                const at = travelGuard.last ? `(${Math.round(travelGuard.last.x)}, ${Math.round(travelGuard.last.y)}, ${Math.round(travelGuard.last.z)})` : '未知';
+                return await withEvidence({state:'interrupted',result:{reason:stalled?'travel_stalled':'travel_timeout',position:travelGuard.last,
+                  message:stalled?`寻路35秒没有移动，已取消。当前位置${at}。远距离目标请分段，每段100–200格，或换个方向/先上地表。`:`单次寻路已超过4分钟，已取消。当前位置${at}；继续前进请再次调用（远距离分段）。`},progress:job.log.slice(-5)});
+              }
+            }
             if(watchDiscoveries&&job?.state==='running'&&Date.now()-lastDiscoveryCheck>=2000){
               lastDiscoveryCheck=Date.now();const found=await this.discoveryStatus(discoveryStart,combined);
               if(found.updates.some(e=>e.salient)){
@@ -734,7 +758,7 @@ export class ClientActions {
     if(name==='cross_portal')return crossPortal(args,{call,signal});
     if(name==='activate_end_portal')return activateEndPortal(args,{call,signal});
     if(name==='sleep_in_bed')return sleepInBed(args,{call,signal,dayTime:options=>this.readDayTime(options),place:position=>this.custom('place_block_at',position,signal)});
-    if(name==='fight_dragon')return fightDragon(args,{call,signal});
+    if(name==='fight_dragon')return fightDragon(args,{call,signal,eat:()=>this.custom('eat_food',{},signal)});
     if(name==='bridge_gap')return bridgeGap(args,{call,signal});
     if(name==='pillar')return pillar(args,{call,signal});
     if(name==='break_end_crystal')return breakCrystal(args,{call,signal,place:position=>this.custom('place_block_at',position,signal)});

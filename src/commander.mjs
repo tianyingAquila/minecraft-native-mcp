@@ -364,7 +364,17 @@ export class Commander {
     const liveTools = typeof this.runtime.mcp?.tools === "function" ? this.runtime.mcp.tools() : [];
     const toolCatalog = describeToolsForCommander(liveTools);
 
-    const dimension = snap?.dimension || this.store.position?.dimension || "unknown";
+    // The snapshot/store position only refreshes between executor turns; read the live player during long actions.
+    let live = null;
+    if (this.runtime.mcp?.bridge && this.store.connected) {
+      try {
+        live = await Promise.race([
+          this.runtime.mcp.bridge.call("player.getState", {}, { signal }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 1500)),
+        ]);
+      } catch {}
+    }
+    const dimension = live?.dimension || snap?.dimension || this.store.position?.dimension || "unknown";
     let worldTime = Number.isFinite(snap?.worldTime) ? snap.worldTime % 24000 : null;
     if (worldTime === null && dimension === "minecraft:overworld" && typeof this.runtime.minecraft?.queryDayTime === "function") {
       try {
@@ -384,13 +394,14 @@ export class Commander {
       worldRules:
         "死亡不掉落(keepInventory)、永久生命回复I、抗性提升I、永久夜视I；普通持弩猪灵对玩家中立，近战猪灵未穿金装备时敌对；主世界/下界/末地常规生存机制生效。",
       workflowOverview:
-        "主线通关路线：食物+原木+早做一张床（主世界开局路过羊群/村庄尽早备床，天黑或长途赶路遇夜用sleep_in_bed跳过夜晚防刷怪并自动收床带走）+铁工具/护甲/盾(equip_item offhand:true)+水桶 → locate_resource(diamond_ore)+dig_to_position采3钻做钻镐 → make_obsidian采10黑曜石 → build_nether_portal+cross_portal进下界 → 穿金装备防猪灵 → locate_resource(nether_fortress→blaze_spawner)+farm_blaze_spawner刷齐7+烈焰棒 → 凑齐12+末影珍珠（穿金甲用barter_piglins平地交易，或在开阔诡异森林/主世界夜晚同层用hunt_enderman刷末影人）→ 合末影之眼回主世界 → 带床全速前往末地要塞/末地门（遇夜先sleep_in_bed跳过夜晚防夜怪秒杀）→ locate_resource(stronghold→end_portal)+dig_to_position到达 → 在末地门外围安全平地用sleep_in_bed({keep:true})或place_block_at+use_block留床设定重生点（严禁在下界或末地睡床）→ activate_end_portal进末地 → break_end_crystal拆水晶 → fight_dragon击杀末影龙。",
+        "主线通关路线：食物+原木+早做一张床（主世界开局路过羊群/村庄尽早备床，天黑或长途赶路遇夜用sleep_in_bed跳过夜晚防刷怪并自动收床带走）+铁工具/护甲/盾(equip_item offhand:true)+水桶 → locate_resource(diamond_ore)+dig_to_position采3钻做钻镐 → make_obsidian采10黑曜石 → build_nether_portal+cross_portal进下界 → 穿金装备防猪灵 → locate_resource(nether_fortress→blaze_spawner)+farm_blaze_spawner刷齐7+烈焰棒 → 凑齐12+末影珍珠（穿金甲用barter_piglins平地交易，或在开阔诡异森林/主世界夜晚同层用hunt_enderman刷末影人）→ 合末影之眼回主世界 → 带床全速前往末地要塞/末地门（遇夜先sleep_in_bed跳过夜晚防夜怪秒杀）→ locate_resource(stronghold→end_portal)+dig_to_position到达 → 把床带到末地门所在的门厅、在传送门旁几格内的安全平地用sleep_in_bed({keep:true})留床设定重生点（白天也可只设重生点；床放在地表会让每次死亡多花3–5分钟挖回门厅；严禁在下界或末地睡床）→ activate_end_portal进末地 → break_end_crystal拆水晶 → fight_dragon击杀末影龙。",
       player: {
         dimension,
-        position: roundPos(snap?.position || this.store.position),
-        health: snap?.vitals?.health ?? this.store.health,
-        food: snap?.vitals?.food ?? this.store.hunger,
-        onGround: snap?.position?.onGround ?? null,
+        position: roundPos(live && Number.isFinite(live.x) ? live : snap?.position || this.store.position),
+        health: live?.health ?? snap?.vitals?.health ?? this.store.health,
+        food: live?.food ?? snap?.vitals?.food ?? this.store.hunger,
+        onGround: live?.onGround ?? snap?.position?.onGround ?? null,
+        live: Boolean(live),
         inWater: snap?.position?.inWater ?? null,
         biome: snap?.spatial?.environment?.biome?.name || null,
         timeOfDay: Number.isFinite(worldTime) ? worldTime : null,
