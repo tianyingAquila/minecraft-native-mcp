@@ -432,16 +432,21 @@ async function jumpIntoEndExitPortal(pos,initial,{call,signal}) {
     }
     const start=await call('player.getState');
     if(start.dimension!==initial.dimension)return receipt(start);
-    // Baritone refuses to pathfind onto minecraft:end_portal; hop the 1-block bedrock rim directly via keys.
+    // Baritone refuses to pathfind onto minecraft:end_portal; hop the 1-block bedrock rim directly via keys,
+    // and keep walking until the player's feet actually enter the portal cell (not stopping 0.7 blocks outside or 1 block above on the rim).
     await call('control.lookAt',{x:target.x,y:target.y+.2,z:target.z});
-    await call('control.setInput',{forward:true,jump:true,sprint:false,sneak:false});
-    const jumpUntil=Date.now()+3500;
+    const jumpUntil=Date.now()+4200;
     while(Date.now()<jumpUntil) {
       const state=await call('player.getState');
       if(state.dimension!==initial.dimension)return receipt(state);
       if(state.health<=8||state.inLava)return {status:'interrupted',reason:'player_danger'};
-      if(Math.hypot(state.x-target.x,state.z-target.z)<.7&&Math.abs(state.y-target.y)<=1.2)break;
+      const hDist = Math.hypot(state.x-target.x, state.z-target.z);
+      const inPortalCell = Math.floor(state.x)===pos.x && Math.floor(state.z)===pos.z && Math.abs(state.y-pos.y)<=0.35 && hDist<0.32;
+      if(inPortalCell)break;
+      // Only hold jump while outside the bowl rim; once level/inside near the portal block, walk straight into it without hopping over.
+      const needJump = hDist > 1.35 || state.y < pos.y - 0.1;
       await call('control.lookAt',{x:target.x,y:target.y+.2,z:target.z}).catch(()=>{});
+      await call('control.setInput',{forward:true,jump:needJump,sprint:false,sneak:false});
       await delay(80,undefined,{signal});
     }
     await call('control.stop').catch(()=>{});
@@ -451,7 +456,15 @@ async function jumpIntoEndExitPortal(pos,initial,{call,signal}) {
       await call('screen.close').catch(()=>{});
       const state=await call('player.getState');
       if(state.dimension!==initial.dimension)return receipt(state);
-      await delay(250,undefined,{signal});
+      // If still slightly outside the portal block center, nudge straight into it.
+      if(Math.hypot(state.x-target.x, state.z-target.z) > 0.35) {
+        await call('control.lookAt',{x:target.x,y:target.y+.2,z:target.z}).catch(()=>{});
+        await call('control.setInput',{forward:true,jump:false,sprint:false,sneak:false}).catch(()=>{});
+        await delay(220,undefined,{signal});
+        await call('control.stop').catch(()=>{});
+      } else {
+        await delay(250,undefined,{signal});
+      }
     }
     return {status:'interrupted',reason:'end_portal_dimension_unchanged'};
   } finally {
