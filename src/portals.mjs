@@ -323,7 +323,7 @@ async function jumpIntoEndPortal(pos,initial,{call,signal}) {
   if(!safe)return {status:'interrupted',reason:'no_safe_jump_approach'};
   const receipt=state=>({status:'succeeded',from:initial.dimension,to:state.dimension,arrival:{x:state.x,y:state.y,z:state.z}});
   try {
-    await call('fish.navigate',{...safe,reach:.4});
+    await call('fish.navigate',{...safe,reach:.4,allowBreak:false});
     const nearUntil=Date.now()+7000;
     while(true) {
       const state=await call('player.getState');
@@ -469,7 +469,7 @@ async function breakPortalRoomSpawners(spawners, roomMap, { call, signal }) {
       const distNow = Math.hypot(st.x - (spPos.x + 0.5), (st.y + 1.62) - (spPos.y + 0.5), st.z - (spPos.z + 0.5));
       if (distNow > 3.9 || attempt > 0) {
         const nav = navTargets[attempt];
-        await call('fish.navigate', { x: nav.x, y: nav.y, z: nav.z, reach: nav.reach }).catch(() => {});
+        await call('fish.navigate', { x: nav.x, y: nav.y, z: nav.z, reach: nav.reach, allowBreak: false }).catch(() => {});
         const navUntil = Date.now() + nav.timeoutMs;
         while (Date.now() < navUntil) {
           const s = await call('player.getState');
@@ -552,6 +552,32 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
     if (spawners.length) {
       spawnersBroken = await breakPortalRoomSpawners(spawners, roomMap, { call, signal });
     }
+    // Best-effort: quickly swat lingering silverfish within melee reach so they cannot knock the player into lava.
+    const swatUntil = Date.now() + 7500;
+    const invNow = stacks(await call('player.getInventory'));
+    const sword = ['minecraft:netherite_sword', 'minecraft:diamond_sword', 'minecraft:iron_sword', 'minecraft:stone_sword']
+      .map(id => invNow.find(s => s.id === id))
+      .find(Boolean);
+    let swatEmptyTicks = 0;
+    while (Date.now() < swatUntil) {
+      signal?.throwIfAborted();
+      const st = await call('player.getState');
+      if (st.inLava || st.health <= 8) break;
+      const nearby = ((await call('perception.entities', { radius: 6, kinds: [] }).catch(() => ({ entities: [] }))).entities || [])
+        .filter(e => e.type === 'minecraft:silverfish' && Number.isFinite(e.distance))
+        .sort((a, b) => a.distance - b.distance);
+      const melee = nearby.find(e => e.distance <= 3.8);
+      if (!melee) {
+        if (!nearby.length || ++swatEmptyTicks >= 2) break;
+        await delay(350, undefined, { signal });
+        continue;
+      }
+      swatEmptyTicks = 0;
+      if (sword) await call('fish.equip', { slot: sword.slot, hotbarSlot: 0 }).catch(() => {});
+      await call('control.lookAt', { x: melee.x, y: (melee.y ?? st.y) + 0.25, z: melee.z }).catch(() => {});
+      await call('interact.attackEntity', { uuid: melee.uuid }).catch(() => {});
+      await delay(500, undefined, { signal });
+    }
 
     const remaining = [...pending];
     let eyeEquipped = false;
@@ -569,7 +595,9 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
 
     // Sweep-insert every pending frame within interaction reach from the current standing spot,
     // clicking all reachable frames in a tight burst and batch-verifying once.
-    const sweepInsertReachable = async ({ maxReach = 3.9 } = {}) => {
+    // Note: vanilla allows inserting ender_eye into end_portal_frame while sneaking (ender_eye is not a BlockItem),
+    // so when keepSneak is true we NEVER release sneak on top of the lava-rimmed frame ring!
+    const sweepInsertReachable = async ({ maxReach = 3.9, keepSneak = false } = {}) => {
       for (let pass = 0; pass < 2 && remaining.length > 0; pass++) {
         const self = await call('player.getState');
         if (self.dimension !== 'minecraft:overworld' || self.health <= 10 || self.inLava) {
@@ -585,7 +613,7 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
           .filter(x => x.eyeDist <= maxReach)
           .sort((a, b) => a.underfoot - b.underfoot || a.eyeDist - b.eyeDist);
         if (!reachable.length) break;
-        if (self.sneaking) await clearSneak(call, signal);
+        if (!keepSneak && self.sneaking) await clearSneak(call, signal);
         const attempted = [];
         for (const { frame } of reachable) {
           if (!(await ensureEyeEquipped())) return { exhausted: true };
@@ -652,7 +680,7 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
 
     const navigateToRingNode = async (node, timeoutMs = 7000) => {
       const target = { x: node.x + 0.5, y: center.y + 1, z: node.z + 0.5 };
-      await call('fish.navigate', { ...target, reach: 0.45 });
+      await call('fish.navigate', { ...target, reach: 0.45, allowBreak: false });
       const until = Date.now() + timeoutMs;
       while (Date.now() < until) {
         const st = await call('player.getState');
@@ -664,16 +692,56 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
       return { arrived: false };
     };
 
-    const ensureCornerBridge = async (cornerNode) => {
+    const ensureCornerBridge = async (cornerNode, standingNode) => {
       const curBlock = cellAt(cornerNode.x, center.y, cornerNode.z);
       if (isSolidStandable(curBlock)) return true;
-      if (typeof place !== 'function') return false;
       const inv = stacks(await call('player.getInventory'));
-      const filler = ringCornerFillers.find(id => inv.some(s => s.id === id && s.count > 0));
-      if (!filler) return false;
+      const fillerStack = ringCornerFillers.map(id => inv.find(s => s.id === id && s.count > 0)).find(Boolean);
+      if (!fillerStack) return false;
+      // Preferred: aim directly at the clear side face of the adjacent portal frame on the OTHER side of the corner
+      // while staying crouched on standingNode (no sneak release!).
+      const adjFaces = [
+        { dx: -1, dz: 0, face: 'east' },
+        { dx: 1, dz: 0, face: 'west' },
+        { dx: 0, dz: -1, face: 'south' },
+        { dx: 0, dz: 1, face: 'north' },
+      ];
+      const supportCandidates = adjFaces
+        .map(({ dx, dz, face }) => ({ x: cornerNode.x + dx, y: center.y, z: cornerNode.z + dz, face }))
+        .filter(s => isSolidStandable(cellAt(s.x, s.y, s.z)))
+        .sort((a, b) => {
+          const aSelf = standingNode && a.x === standingNode.x && a.z === standingNode.z ? 1 : 0;
+          const bSelf = standingNode && b.x === standingNode.x && b.z === standingNode.z ? 1 : 0;
+          return aSelf - bSelf;
+        });
+      if (supportCandidates.length) {
+        try {
+          await call('fish.equip', { slot: fillerStack.slot, hotbarSlot: 6 });
+          eyeEquipped = false;
+          await call('control.setInput', { forward: false, back: false, left: false, right: false, jump: false, sneak: true, sprint: false });
+          await delay(80, undefined, { signal });
+          for (const sup of supportCandidates) {
+            try {
+              await call('interact.placeBlock', sup);
+              await delay(160, undefined, { signal });
+              const [placed] = await probe([{ x: cornerNode.x, y: center.y, z: cornerNode.z }]);
+              if (isSolidStandable(placed)) {
+                roomMap.set(`${cornerNode.x},${center.y},${cornerNode.z}`, placed);
+                return true;
+              }
+            } catch (err) {
+              signal?.throwIfAborted();
+            }
+          }
+        } catch (err) {
+          signal?.throwIfAborted();
+        }
+      }
+      if (typeof place !== 'function') return false;
       try {
-        await place({ x: cornerNode.x, y: center.y, z: cornerNode.z, item: filler });
+        await place({ x: cornerNode.x, y: center.y, z: cornerNode.z, item: fillerStack.id });
         eyeEquipped = false;
+        await call('control.setInput', { forward: false, back: false, left: false, right: false, jump: false, sneak: true, sprint: false }).catch(() => {});
         const [placed] = await probe([{ x: cornerNode.x, y: center.y, z: cornerNode.z }]);
         if (isSolidStandable(placed)) {
           roomMap.set(`${cornerNode.x},${center.y},${cornerNode.z}`, placed);
@@ -688,12 +756,12 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
     const sneakStepToAdjacentNode = async (nextNode) => {
       const before = await call('player.getState');
       const tx = nextNode.x + 0.5, tz = nextNode.z + 0.5;
+      let moved = false;
       try {
         await call('control.lookAt', { x: tx, y: center.y + 1.35, z: tz });
         await call('control.setInput', { forward: true, back: false, left: false, right: false, jump: false, sneak: true, sprint: false });
         const started = Date.now();
-        const until = started + 1400;
-        let moved = false;
+        const until = started + 1600;
         while (Date.now() < until) {
           const st = await call('player.getState');
           if (st.inLava || st.health <= 10) return { danger: true };
@@ -701,15 +769,18 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
           if (Math.hypot(st.x - tx, st.z - tz) < 0.45 && st.y >= center.y + 0.5) {
             return { arrived: true };
           }
-          // In mocked/no-physics environments or if wedged on frame lip, fall back to navigate quickly.
+          // In mocked/no-physics environments (player didn't move at all), fall back to navigate quickly.
           if (!moved && Date.now() - started >= 320) break;
           await call('control.lookAt', { x: tx, y: center.y + 1.35, z: tz }).catch(() => {});
           await delay(70, undefined, { signal });
         }
       } finally {
-        await clearSneak(call, signal);
+        // Hold crouch in place instead of releasing sneak on the lava-rimmed frame!
+        await call('control.setInput', { forward: false, back: false, left: false, right: false, jump: false, sneak: true, sprint: false }).catch(() => {});
       }
-      return navigateToRingNode(nextNode, 3200);
+      if (!moved) return navigateToRingNode(nextNode, 3200);
+      const after = await call('player.getState');
+      return { arrived: Math.hypot(after.x - tx, after.z - tz) < 0.65 && after.y >= center.y + 0.5 };
     };
 
     // Quick sweep from starting spot first
@@ -744,7 +815,9 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
       }
 
       if (curIdx >= 0) {
-        const firstOnRing = await sweepInsertReachable();
+        // Lock sneak immediately upon stepping onto the lava-rimmed portal frame ring!
+        await call('control.setInput', { forward: false, back: false, left: false, right: false, jump: false, sneak: true, sprint: false }).catch(() => {});
+        const firstOnRing = await sweepInsertReachable({ keepSneak: true });
         if (firstOnRing.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
         if (firstOnRing.exhausted) return { status: 'interrupted', reason: 'eyes_exhausted', inserted, spawnersBroken };
 
@@ -779,14 +852,14 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
 
           let movedOk = false;
           if (nextNode.isCorner) {
-            const bridged = await ensureCornerBridge(nextNode);
+            const bridged = await ensureCornerBridge(nextNode, ringNodes[curIdx]);
             if (bridged) {
               const res = await sneakStepToAdjacentNode(nextNode);
               if (res.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
               movedOk = res.arrived;
               if (movedOk) curIdx = nextIdx;
-            } else {
-              // No block to bridge corner: try navigating directly to the frame right past the corner
+            } else if (typeof place !== 'function') {
+              // Mock/no-place fallback only: navigate past the corner
               const afterCornerIdx = (nextIdx + walkDir + 16) % 16;
               const afterNode = ringNodes[afterCornerIdx];
               const res = await navigateToRingNode(afterNode, 5500);
@@ -806,7 +879,7 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
             break;
           }
 
-          const sw = await sweepInsertReachable();
+          const sw = await sweepInsertReachable({ keepSneak: true });
           if (sw.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
           if (sw.exhausted) return { status: 'interrupted', reason: 'eyes_exhausted', inserted, spawnersBroken };
         }
@@ -877,7 +950,7 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
           const at = { x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5 };
           const reached = state => state.onGround && Math.hypot(state.x - at.x, state.z - at.z) < 0.75 && Math.abs(state.y - at.y) <= 0.65;
           if (!reached(curSelf)) {
-            await call('fish.navigate', { ...at, reach: 0.65 });
+            await call('fish.navigate', { ...at, reach: 0.65, allowBreak: false });
             const until = Date.now() + 6000;
             let arrived = false;
             while (Date.now() < until) {

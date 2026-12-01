@@ -31,7 +31,9 @@ import net.minecraft.world.level.ServerExplosion;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.EndPortalFrameBlock;
+import net.minecraft.world.level.block.InfestedBlock;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -143,6 +145,8 @@ public final class FishLiveClient implements ClientModInitializer {
             reach=Math.max(0.3,Math.min(8,ctx.has("reach")?ctx.getDouble("reach"):2));
             navigationStarted=System.currentTimeMillis();
             BaritoneAPI.getSettings().allowInventory.value=true;
+            BaritoneAPI.getSettings().allowBreak.value=!ctx.has("allowBreak")||ctx.optBoolean("allowBreak");
+            protectNavBlocks();
             BaritoneAPI.getSettings().chatControl.value=false;
             BaritoneAPI.getSettings().echoCommands.value=false;
             // First-person playback follows the path instead of silent server-side rotations.
@@ -344,6 +348,18 @@ public final class FishLiveClient implements ClientModInitializer {
         if(slot>8){ClientMc.gameMode().handleInventoryMouseClick(p.inventoryMenu.containerId,slot,hotbar,ClickType.SWAP,p);slot=hotbar;}
         p.getInventory().selected=slot;
         p.connection.send(new net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket(slot));
+    }
+
+    private static boolean protectedNavBlocksConfigured;
+    private static void protectNavBlocks() {
+        if (protectedNavBlocksConfigured) return;
+        var avoid = BaritoneAPI.getSettings().blocksToAvoidBreaking.value;
+        for (var block : BuiltInRegistries.BLOCK) {
+            if ((block instanceof BedBlock || block instanceof InfestedBlock) && !avoid.contains(block)) {
+                avoid.add(block);
+            }
+        }
+        protectedNavBlocksConfigured = true;
     }
 
     private static void cancel() throws RpcException {
