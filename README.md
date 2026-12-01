@@ -48,7 +48,7 @@ dsh plugin --profile desktop add https://github.com/tianyingAquila/minecraft-nat
 dsh plugin --profile desktop add https://github.com/tianyingAquila/minecraft-native-mcp/releases/latest/download/dsh-minecraft-stream.tgz
 ```
 
-重开DSH，暂停后点 **Minecraft旁的直播扩展**，启用小鲸鱼、动态行动/事件气泡、偶尔的余额显示和直播预览。抖音直播伴侣添加 **游戏进程 → Minecraft的java.exe**，缩放到画布即可捕获游戏内挂件；备用绿幕绑定方法见[直播说明](docs/streaming.md)。其他直播软件由使用者自行配置捕获方式。当前没有弹幕接收、语音或自动推流。
+重开DSH，暂停后点 **Minecraft旁的直播扩展**，启用小鲸鱼、动态行动/事件气泡、偶尔的余额显示和直播预览。挂件直接画在游戏画面里，OBS、抖音直播伴侣等任意直播软件捕获 Minecraft 窗口即可，不绑定平台；以直播伴侣为例是添加 **游戏进程 → Minecraft的java.exe** 并缩放到画布。各软件的做法和备用绿幕见[直播说明](docs/streaming.md)。当前没有弹幕接收、语音或自动推流。
 
 左上角“当前肥鱼的目标”常驻展示模型自己维护的阶段成果，与每步行动气泡独立；长句自动换行，完成或策略改变后才更新。模型每轮也会读回当前目标。普通矿道支持水平、向下和向上阶梯，向上会清理起步头顶并正常跳上，不是垂直盲挖。
 

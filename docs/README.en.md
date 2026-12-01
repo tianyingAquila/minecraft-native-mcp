@@ -34,7 +34,7 @@ Use **New world** in the world manager to name a world, choose its Minecraft ver
 dsh plugin --profile desktop add https://github.com/tianyingAquila/minecraft-native-mcp/releases/latest/download/dsh-minecraft-stream.tgz
 ```
 
-Pause and click the separate **直播扩展** button. Whale/action/reaction/balance widgets render inside Minecraft. Douyin companion can capture the game process; a browser chroma-key fallback is documented in [streaming](streaming.md). Other software is configured by the user. No chat ingestion, voice generation or automatic broadcasting is implemented. Disable streaming from the paused dashboard to return to ordinary gameplay.
+Pause and click the separate **直播扩展** button. Whale/action/reaction/balance widgets render inside Minecraft. Because they are drawn into the game itself, any streaming software that captures the Minecraft window works (OBS, Douyin Live Companion and others); the platform is not fixed. Setup examples and a browser chroma-key fallback are in [streaming](streaming.md). No chat ingestion, voice generation or automatic broadcasting is implemented. Disable streaming from the paused dashboard to return to ordinary gameplay.
 
 The upper-left stage-goal panel persists independently of action bubbles and wraps longer goals. The model reads the same goal every round and updates it with set_goal when the stage changes. dig_tunnel supports level, descending and ascending stairs; ascent clears takeoff headroom and uses ordinary jumps with the existing hazard checks.
 

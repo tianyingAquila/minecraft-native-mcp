@@ -258,7 +258,7 @@ const server = http.createServer(async (req, res) => {
           // The path is per-machine: an environment variable, or "companionPath" in the local data/settings.json.
           const companion = process.env.FISH_COMPANION_PATH || runtime.store.settings.companionPath;
           if (!companion)
-            throw new Error("请手动打开直播伴侣；如需此按钮启动，可在 data/settings.json 写入 companionPath，或设置 FISH_COMPANION_PATH 为它的程序路径。");
+            throw new Error("请手动打开直播软件；如需此按钮启动，可在 data/settings.json 的 companionPath 写入直播软件的程序路径（OBS、直播伴侣等均可），或设置环境变量 FISH_COMPANION_PATH。");
           const p = spawn(companion, [], {
             detached: true,
             stdio: "ignore",

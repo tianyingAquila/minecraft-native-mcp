@@ -2,8 +2,8 @@ const params = new URLSearchParams(location.search);
 if (params.get("key") === "green") {
   document.body.classList.add("green");
   document.title = params.has("capture")
-    ? "大肥鱼专用绿幕 · 直播伴侣捕获此窗口"
-    : "大肥鱼绿幕 · 直播伴侣捕获此窗口";
+    ? "大肥鱼专用绿幕 · 直播软件捕获此窗口"
+    : "大肥鱼绿幕 · 直播软件捕获此窗口";
 }
 if (params.has("preview")) document.body.classList.add("preview");
 const bubble = document.getElementById("bubble"),
