@@ -1096,6 +1096,89 @@ test("activateEndPortal 在原版要塞后墙紧贴门框+前侧石砖楼梯+两
   assert.equal(eyes, 0);
 });
 
+test("activateEndPortal 优先挖掉楼梯上的蠹虫刷怪笼，并支持站上门框补角绕环一次插满全部12眼", async () => {
+  const center = { x: -5, y: 1, z: 2078 };
+  const frames = new Map();
+  for (const offset of [-1, 0, 1]) {
+    frames.set(`${center.x + offset},${center.y},${center.z - 2}`, { x: center.x + offset, y: center.y, z: center.z - 2, id: "minecraft:end_portal_frame", facing: "south", hasEye: false });
+    frames.set(`${center.x + offset},${center.y},${center.z + 2}`, { x: center.x + offset, y: center.y, z: center.z + 2, id: "minecraft:end_portal_frame", facing: "north", hasEye: false });
+    frames.set(`${center.x - 2},${center.y},${center.z + offset}`, { x: center.x - 2, y: center.y, z: center.z + offset, id: "minecraft:end_portal_frame", facing: "east", hasEye: false });
+    frames.set(`${center.x + 2},${center.y},${center.z + offset}`, { x: center.x + 2, y: center.y, z: center.z + offset, id: "minecraft:end_portal_frame", facing: "west", hasEye: false });
+  }
+  const spawnerKey = `${center.x},${center.y},${center.z - 4}`;
+  let spawnerAlive = true;
+  const placedCorners = new Set();
+  let pos = { x: center.x + 0.5, y: center.y, z: center.z - 5 + 0.5 };
+  let eyes = 12;
+  let cobble = 16;
+  let lit = false;
+  let minedSpawnerBeforeAnyEye = false;
+  const place = async ({ x, y, z, item }) => {
+    assert.equal(item, "minecraft:cobblestone");
+    assert.ok(cobble > 0);
+    cobble--;
+    placedCorners.add(`${x},${y},${z}`);
+    return { block: item };
+  };
+  const call = async (method, params = {}) => {
+    if (method === "player.getState") return { ...pos, dimension: "minecraft:overworld", onGround: true, health: 20, inLava: false, sneaking: false };
+    if (method === "player.getInventory") {
+      return {
+        hotbar: [
+          { slot: 0, id: "minecraft:iron_pickaxe", count: 1 },
+          { slot: 1, id: "minecraft:ender_eye", count: eyes },
+          { slot: 2, id: "minecraft:cobblestone", count: cobble },
+        ],
+        main: [],
+      };
+    }
+    if (method === "fish.navigate") { pos = { x: params.x, y: params.y, z: params.z }; return {}; }
+    if (method === "interact.breakBlock") {
+      const k = `${params.x},${params.y},${params.z}`;
+      if (k === spawnerKey) {
+        assert.equal(eyes, 12, "应先拆刷怪笼再插眼");
+        spawnerAlive = false;
+        minedSpawnerBeforeAnyEye = true;
+      }
+      return { broken: true };
+    }
+    if (method === "fish.useBlock") {
+      const eyeDist = Math.hypot(pos.x - (params.x + 0.5), (pos.y + 1.62) - (params.y + 0.5), pos.z - (params.z + 0.5));
+      if (eyeDist > 4.5) throw new Error("Block is out of interaction reach.");
+      const f = frames.get(`${params.x},${params.y},${params.z}`);
+      if (f && !f.hasEye && eyes > 0) { f.hasEye = true; eyes--; }
+      if ([...frames.values()].every(v => v.hasEye)) lit = true;
+      return {};
+    }
+    if (method === "fish.probeBlocks" || method === "perception.blocks") {
+      return {
+        blocks: params.positions.map((p) => {
+          const ox = p.x - center.x, oz = p.z - center.z, dy = p.y - center.y;
+          const k = `${p.x},${p.y},${p.z}`;
+          if (frames.has(k)) return { ...frames.get(k), loaded: true, fullSupport: false, collision: true, fluid: false, falling: false };
+          if (spawnerAlive && k === spawnerKey) return { ...p, id: "minecraft:spawner", loaded: true, air: false, fullSupport: true, collision: true, fluid: false, hardness: 5, bestSlot: 0 };
+          if (placedCorners.has(k)) return { ...p, id: "minecraft:cobblestone", loaded: true, fullSupport: true, collision: true, fluid: false, falling: false };
+          if (lit && dy === 0 && Math.abs(ox) <= 1 && Math.abs(oz) <= 1) return { ...p, id: "minecraft:end_portal", loaded: true, collision: false, fluid: false };
+          // Front entrance stairs on north side (oz <= -3, |ox| <= 1)
+          if (oz === -3 && Math.abs(ox) <= 1 && dy <= 0) return { ...p, id: "minecraft:stone_bricks", loaded: true, fullSupport: true, collision: true, fluid: false, falling: false };
+          if (oz <= -4 && Math.abs(ox) <= 2 && dy <= -1) return { ...p, id: "minecraft:stone_bricks", loaded: true, fullSupport: true, collision: true, fluid: false, falling: false };
+          // Three sides suspended over lava!
+          if (dy <= -2) return { ...p, id: "minecraft:lava", loaded: true, fullSupport: false, collision: false, fluid: true, falling: false };
+          return { ...p, id: "minecraft:air", loaded: true, air: true, fullSupport: false, collision: false, fluid: false };
+        }),
+      };
+    }
+    return {};
+  };
+  const res = await activateEndPortal(center, { call, place });
+  assert.equal(res.status, "succeeded");
+  assert.equal(res.spawnersBroken, 1);
+  assert.equal(minedSpawnerBeforeAnyEye, true);
+  assert.equal(res.inserted, 12);
+  assert.equal(eyes, 0);
+  assert.ok(placedCorners.size >= 1, "应自动补角把门框连成环道");
+});
+
 test("sleepInBed 主世界夜晚自动放床跳过夜晚并拆床收回；白天 keep:true 仅设重生点；下界/末地拒绝且隐藏工具", async () => {
   // 1. Dimension tool filtering hides sleep_in_bed in nether & end
   const fakeTools = [{ function: { name: "sleep_in_bed" } }, { function: { name: "travel_to" } }];

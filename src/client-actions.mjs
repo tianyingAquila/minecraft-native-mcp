@@ -89,7 +89,7 @@ const xyz = {
   z: { type: "number" },
 };
 const CUSTOM = [
-  {name:'activate_end_portal',description:'在已找到的末地门旁，指定一格门框或内部中心坐标。检查12格门框，安全靠近并补上实际缺少的眼睛，确认门已开启后返回入口。',inputSchema:schema(xyz,['x','y','z'])},
+  {name:'activate_end_portal',description:'在已找到的末地门旁，指定一格门框或内部中心坐标。程序会自动先寻找并挖掉门厅的蠹虫刷怪笼，再站上门框沿框环绕一次性补完所有缺少的末影之眼，确认门已开启后返回入口；进门厅设好床后直接调用即可。',inputSchema:schema(xyz,['x','y','z'])},
   {name:'pillar',description:'原地逐格跳放普通方块搭高，或逐格拆除连续普通柱子下降。检查净空、支撑、实际高度和危险，限48格。先走到计划起点中央。',inputSchema:schema({direction:{type:'string',enum:['up','down']},height:{type:'integer',minimum:1,maximum:48}},['direction','height'])},
   {name:'break_end_crystal',description:'拆一颗已观察的水晶。在水晶水平15格内的末地地面上直接调用即可（不要自己travel_to去猜柱脚坐标，那多半在黑曜石柱体里走不到），程序会自己走到柱边、边搭高边在三侧围墙防龙击落、到遮挡高度开栏杆拆水晶后自动下柱；中途失败也会先退回地面。先只传uuid。bar与cover仅用于已确认的铁栏杆坐标或可放遮挡的空格。过远、遮挡不足时返回原因。',inputSchema:schema({uuid:{type:'string'},bar:schema(xyz,['x','y','z']),cover:schema(xyz,['x','y','z'])},['uuid'])},
   {name:'bridge_gap',description:'沿绝对方向搭一段同高度短桥，使用背包现有普通方块。潜行到边缘、确认每格支撑再走过去；遇阻、缺材料、失足或危险停止。用于有明确目的地的虚空/峡谷隔断。',inputSchema:schema({direction:{type:'string',enum:['north','south','east','west']},length:{type:'integer',minimum:1,maximum:16}},['direction','length'])},
@@ -773,7 +773,7 @@ export class ClientActions {
     if(name==='barter_piglins')return barterPiglins(args,{call,signal});
     if(name==='build_nether_portal')return buildNetherPortal(args,{call,signal,place:position=>this.custom('place_block_at',position,signal)});
     if(name==='cross_portal')return crossPortal(args,{call,signal});
-    if(name==='activate_end_portal')return activateEndPortal(args,{call,signal});
+    if(name==='activate_end_portal')return activateEndPortal(args,{call,signal,place:position=>this.custom('place_block_at',position,signal)});
     if(name==='sleep_in_bed')return sleepInBed(args,{call,signal,dayTime:options=>this.readDayTime(options),place:position=>this.custom('place_block_at',position,signal)});
     if(name==='fight_dragon')return fightDragon(args,{call,signal,eat:()=>this.custom('eat_food',{},signal)});
     if(name==='bridge_gap')return bridgeGap(args,{call,signal});

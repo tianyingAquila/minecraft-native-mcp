@@ -518,11 +518,24 @@ export class Agent {
               message: "本轮主要任务已执行，请刷新状态后再决定下一任务。",
             };
           else {
-            if (name === "inspect_game_screen") needsObservation = true;
-            output = await this.execute(name, args, say, reaction);
-            if(!readOnly&&!PASSIVE.has(name)){activeAttempted=true;this.forceAction=false;}
-            if (!readOnly && name !== "inspect_game_screen")
+            const midRespawn = !readOnly && name !== "close_game_screen" ? await this.respawnIfDead() : null;
+            if (midRespawn) {
+              output = {
+                state: "interrupted",
+                reason: "died_before_action",
+                respawned: midRespawn.respawned,
+                message: midRespawn.respawned
+                  ? "执行前发现角色刚刚死亡，程序已自动点击重生，你现在在重生点，背包保留。已跳过死前的过期动作，请看清当前位置再决定下一步。"
+                  : "执行前发现角色刚刚死亡，自动重生未成功，请先调用 close_game_screen 重生。",
+              };
               majorActionTaken = true;
+            } else {
+              if (name === "inspect_game_screen") needsObservation = true;
+              output = await this.execute(name, args, say, reaction);
+              if(!readOnly&&!PASSIVE.has(name)){activeAttempted=true;this.forceAction=false;}
+              if (!readOnly && name !== "inspect_game_screen")
+                majorActionTaken = true;
+            }
           }
         } catch (e) {
           output = {

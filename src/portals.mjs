@@ -402,7 +402,105 @@ async function jumpIntoEndExitPortal(pos,initial,{call,signal}) {
   }
 }
 
-export async function activateEndPortal({x,y,z}, {call,signal}) {
+const ringCornerFillers = [
+  'minecraft:cobblestone', 'minecraft:cobbled_deepslate', 'minecraft:stone',
+  'minecraft:stone_bricks', 'minecraft:dirt', 'minecraft:andesite',
+  'minecraft:diorite', 'minecraft:granite', 'minecraft:netherrack',
+  'minecraft:oak_planks', 'minecraft:spruce_planks', 'minecraft:end_stone',
+];
+
+function isSolidStandable(b) {
+  return Boolean(b?.loaded && !b.fluid && !b.falling && !hazardFloor.test(String(b.id || '')) && (b.fullSupport || b.collision));
+}
+
+async function clearSneak(call, signal) {
+  await call('control.stop').catch(() => {});
+  await call('control.setInput', { sneak: false }).catch(() => {});
+  const until = Date.now() + 450;
+  while (Date.now() < until) {
+    const st = await call('player.getState');
+    if (!st.sneaking) break;
+    await delay(80, undefined, { signal });
+  }
+}
+
+async function breakPortalRoomSpawners(spawners, roomMap, { call, signal }) {
+  let broken = 0;
+  const cellAt = (bx, by, bz) => roomMap.get(`${bx},${by},${bz}`);
+  for (const sp of spawners) {
+    const spPos = { x: sp.x, y: sp.y, z: sp.z };
+    const stillThere = async () => {
+      const [b] = await probeBatched(call, [spPos]);
+      return b?.id === 'minecraft:spawner';
+    };
+    if (!(await stillThere())) continue;
+
+    // Collect safe standing cells right next to the spawner (prefer clear LOS & staircase/floor).
+    const cur = await call('player.getState');
+    const standSpots = [];
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const sx = spPos.x + dx, sy = spPos.y + dy, sz = spPos.z + dz;
+          if (sx === spPos.x && sz === spPos.z) continue;
+          const floor = cellAt(sx, sy - 1, sz);
+          if (standFloorTier(floor) === null) continue;
+          if (!isPassableBody(cellAt(sx, sy, sz)) || !isPassableBody(cellAt(sx, sy + 1, sz))) continue;
+          const eyeDist = Math.hypot((sx + 0.5) - (spPos.x + 0.5), (sy + 1.62) - (spPos.y + 0.5), (sz + 0.5) - (spPos.z + 0.5));
+          if (eyeDist > 3.8) continue;
+          const moveDist = Math.hypot((sx + 0.5) - cur.x, sy - cur.y, (sz + 0.5) - cur.z);
+          standSpots.push({ x: sx, y: sy, z: sz, eyeDist, moveDist, dyPenalty: Math.abs(dy) });
+        }
+      }
+    }
+    standSpots.sort((a, b) => a.eyeDist - b.eyeDist || a.dyPenalty - b.dyPenalty || a.moveDist - b.moveDist);
+
+    // Attempt 0: let Baritone pathfind directly within 2.8 blocks of the spawner itself;
+    // subsequent attempts try explicit nearby staircase/floor spots.
+    const navTargets = [
+      { x: spPos.x + 0.5, y: spPos.y, z: spPos.z + 0.5, reach: 2.6, timeoutMs: 11000 },
+      ...standSpots.slice(0, 2).map(s => ({ x: s.x + 0.5, y: s.y, z: s.z + 0.5, reach: 1.0, timeoutMs: 8000 })),
+    ];
+
+    for (let attempt = 0; attempt < navTargets.length; attempt++) {
+      signal?.throwIfAborted();
+      const st = await call('player.getState');
+      if (st.inLava || st.health <= 10) break;
+      const distNow = Math.hypot(st.x - (spPos.x + 0.5), (st.y + 1.62) - (spPos.y + 0.5), st.z - (spPos.z + 0.5));
+      if (distNow > 3.9 || attempt > 0) {
+        const nav = navTargets[attempt];
+        await call('fish.navigate', { x: nav.x, y: nav.y, z: nav.z, reach: nav.reach }).catch(() => {});
+        const navUntil = Date.now() + nav.timeoutMs;
+        while (Date.now() < navUntil) {
+          const s = await call('player.getState');
+          if (s.inLava || s.health <= 10) break;
+          const d = Math.hypot(s.x - (spPos.x + 0.5), (s.y + 1.62) - (spPos.y + 0.5), s.z - (spPos.z + 0.5));
+          const toSpot = Math.hypot(s.x - nav.x, s.z - nav.z);
+          if (attempt === 0 ? d <= 3.3 : (d <= 3.9 && toSpot <= 1.2)) break;
+          await delay(120, undefined, { signal });
+        }
+        await call('fish.cancel').catch(() => {});
+      }
+      const st2 = await call('player.getState');
+      if (st2.inLava || st2.health <= 10) break;
+      if (Math.hypot(st2.x - (spPos.x + 0.5), (st2.y + 1.62) - (spPos.y + 0.5), st2.z - (spPos.z + 0.5)) <= 4.35) {
+        try {
+          await mineBlock(call, spPos, { signal });
+        } catch (err) {
+          signal?.throwIfAborted();
+        }
+      }
+      if (!(await stillThere())) {
+        broken++;
+        roomMap.set(`${spPos.x},${spPos.y},${spPos.z}`, { ...sp, id: 'minecraft:air', air: true, collision: false, fullSupport: false });
+        break;
+      }
+    }
+  }
+  return broken;
+}
+
+export async function activateEndPortal({x,y,z}, {call,signal,place}) {
   if (![x,y,z].every(Number.isFinite)) throw Error('需要实际门框或门框中心的坐标。');
   const anchor = {x:Math.floor(x),y:Math.floor(y),z:Math.floor(z)};
   const probe = positions => probeBatched(call, positions);
@@ -423,157 +521,404 @@ export async function activateEndPortal({x,y,z}, {call,signal}) {
   if (!ring) throw Error('附近没有确认到完整、朝内的12格末地门框。');
   const pending = ring.filter(frame=>!frame.hasEye);
   const eye = 'minecraft:ender_eye';
+  if (pending.length === 0) {
+    const cells = await probe([-1,0,1].flatMap(dx=>[-1,0,1].map(dz=>({x:center.x+dx,y:center.y,z:center.z+dz}))));
+    if (cells.every(block=>block.id==='minecraft:end_portal')) return {status:'succeeded',inserted:0,entry:center};
+  }
   if(stacks(await call('player.getInventory')).filter(stack=>stack.id===eye).reduce((total,stack)=>total+stack.count,0)<pending.length) throw Error(`门框仍缺${pending.length}颗末影之眼。`);
-  // Scan the entire portal-room perimeter once so back-wall frames (flush against
-  // stone brick wall) and staircase sides can be reached from nearby walkways,
-  // stairs, or adjacent portal frames within interaction range (<= 4.25 blocks).
+
+  // Scan the full portal room (radius 6 covers the staircase silverfish spawner at distance 4-5).
   const roomCoords = [];
-  for (let ox = -4; ox <= 4; ox++) {
-    for (let oz = -4; oz <= 4; oz++) {
-      if (Math.abs(ox) <= 1 && Math.abs(oz) <= 1) continue;
-      for (let dy = -3; dy <= 2; dy++) {
+  for (let ox = -6; ox <= 6; ox++) {
+    for (let oz = -6; oz <= 6; oz++) {
+      for (let dy = -3; dy <= 3; dy++) {
         roomCoords.push({ x: center.x + ox, y: center.y + dy, z: center.z + oz });
       }
     }
   }
   const roomMap = new Map();
-  let spawnerBlock = null;
+  const spawners = [];
   for (const block of await probe(roomCoords)) {
     roomMap.set(`${block.x},${block.y},${block.z}`, block);
-    if (block.id === 'minecraft:spawner' && !spawnerBlock) spawnerBlock = block;
-  }
-  // Best-effort: if the Stronghold silverfish spawner is sitting right next to the portal,
-  // break it first so silverfish stop pushing the player into lava while inserting eyes.
-  if (spawnerBlock) {
-    try {
-      const spPos = { x: spawnerBlock.x, y: spawnerBlock.y, z: spawnerBlock.z };
-      const cur = await call('player.getState');
-      if (Math.hypot(cur.x - (spPos.x + 0.5), cur.y - spPos.y, cur.z - (spPos.z + 0.5)) > 4.0) {
-        await call('fish.navigate', { x: spPos.x + 0.5, y: spPos.y, z: spPos.z + 0.5, reach: 3.0 });
-        const navUntil = Date.now() + 5000;
-        while (Date.now() < navUntil) {
-          const st = await call('player.getState');
-          if (st.inLava || st.health <= 10) break;
-          if (Math.hypot(st.x - (spPos.x + 0.5), st.y - spPos.y, st.z - (spPos.z + 0.5)) <= 3.5) break;
-          await delay(120, undefined, { signal });
-        }
-        await call('fish.cancel');
-      }
-      const st2 = await call('player.getState');
-      if (!st2.inLava && st2.health > 10 && Math.hypot(st2.x - (spPos.x + 0.5), (st2.y + 1.62) - (spPos.y + 0.5), st2.z - (spPos.z + 0.5)) <= 4.3) {
-        await mineBlock(call, spPos, { signal });
-      }
-    } catch (spErr) {
-      signal?.throwIfAborted();
-    }
+    if (block.id === 'minecraft:spawner') spawners.push(block);
   }
   const cellAt = (bx, by, bz) => roomMap.get(`${bx},${by},${bz}`);
-  const safeSpots = [];
-  for (let ox = -4; ox <= 4; ox++) {
-    for (let oz = -4; oz <= 4; oz++) {
-      if (Math.abs(ox) <= 1 && Math.abs(oz) <= 1) continue;
-      const sx = center.x + ox;
-      const sz = center.z + oz;
-      for (let dy = -2; dy <= 1; dy++) {
-        const sy = center.y + dy;
-        const floor = cellAt(sx, sy - 1, sz);
-        const tier = standFloorTier(floor);
-        if (tier === null) continue;
-        if (!isPassableBody(cellAt(sx, sy, sz)) || !isPassableBody(cellAt(sx, sy + 1, sz))) continue;
-        const nearLava = [[1,0],[-1,0],[0,1],[0,-1]].some(([nx,nz]) => {
-          const b1 = cellAt(sx + nx, sy - 1, sz + nz);
-          const b2 = cellAt(sx + nx, sy - 2, sz + nz);
-          return /lava/.test(String(b1?.id || '')) || /lava/.test(String(b2?.id || ''));
-        }) ? 1 : 0;
-        safeSpots.push({ x: sx, y: sy, z: sz, tier, nearLava });
-      }
-    }
-  }
 
+  let spawnersBroken = 0;
   let inserted = 0;
   try {
     await call('screen.close');
-    const remaining = [...pending];
-    while (remaining.length > 0) {
-      const self=await call('player.getState');
-      if(self.dimension!=='minecraft:overworld'||self.health<=10||self.inLava) return {status:'interrupted',reason:'player_danger',inserted};
-      remaining.sort((a,b)=>Math.hypot(a.x+.5-self.x,a.z+.5-self.z)-Math.hypot(b.x+.5-self.x,b.z+.5-self.z));
-      const frame = remaining.shift();
-      const target={x:frame.x,y:frame.y,z:frame.z};
-      const spotCandidates = safeSpots
-        .map(spot => {
-          const eyeDist = Math.hypot((spot.x + .5) - (frame.x + .5), (spot.y + 1.62) - (frame.y + .5), (spot.z + .5) - (frame.z + .5));
-          const sameColumn = (spot.x === frame.x && spot.z === frame.z) ? 1 : 0;
-          const dy = spot.y - frame.y;
-          // Strongly prefer standing ON the portal platform (dy=0) or 1 block below (dy=-1)
-          // rather than at the bottom of the stairs (dy=-2), where the ledge blocks line of sight!
-          const heightPenalty = dy === 0 ? 0 : dy === -1 ? 1 : dy === 1 ? 2 : 3;
-          const closeEye = eyeDist <= 3.6 ? 0 : 1;
-          const moveDist = Math.hypot((spot.x + .5) - self.x, spot.y - self.y, (spot.z + .5) - self.z);
-          return { ...spot, eyeDist, sameColumn, heightPenalty, closeEye, moveDist };
-        })
-        .filter(spot => spot.eyeDist <= 4.25)
-        .sort((a,b) =>
-          a.sameColumn - b.sameColumn ||
-          a.heightPenalty - b.heightPenalty ||
-          a.tier - b.tier ||
-          a.nearLava - b.nearLava ||
-          a.closeEye - b.closeEye ||
-          a.moveDist - b.moveDist ||
-          a.eyeDist - b.eyeDist
-        );
-      if(!spotCandidates.length) return {status:'interrupted',reason:'no_safe_frame_position',inserted,frame:target};
-
-      let confirmed = false;
-      let lastReason = 'frame_unreachable';
-      let lastMessage = '';
-      for (const stand of spotCandidates.slice(0, 6)) {
-        const curSelf = await call('player.getState');
-        if(curSelf.dimension!=='minecraft:overworld'||curSelf.health<=10||curSelf.inLava) return {status:'interrupted',reason:'player_danger',inserted};
-        const at = {x:stand.x+.5,y:stand.y,z:stand.z+.5};
-        const reached = state=>state.onGround&&Math.hypot(state.x-at.x,state.z-at.z)<.75&&Math.abs(state.y-at.y)<=.65;
-        if(!reached(curSelf)) {
-          await call('fish.navigate',{...at,reach:.65});
-          const until=Date.now()+6000;
-          let arrived=false;
-          while(Date.now()<until){
-            const current=await call('player.getState');
-            if(current.inLava||current.health<=10) return {status:'interrupted',reason:'player_danger',inserted};
-            if(reached(current)){arrived=true;break;}
-            await delay(120,undefined,{signal});
-          }
-          await call('fish.cancel');
-          if(!arrived){ lastReason='frame_unreachable'; continue; }
-        }
-        const stack=stacks(await call('player.getInventory')).find(item=>item.id===eye);
-        if(!stack)return {status:'interrupted',reason:'eyes_exhausted',inserted};
-        await call('fish.equip',{slot:stack.slot,hotbarSlot:7});
-        try {
-          // End frames are shorter than a full block. Let the native ray find
-          // their actual shape instead of aiming at the full-block top surface.
-          await call('fish.useBlock',target);
-        } catch (useErr) {
-          signal?.throwIfAborted();
-          lastReason = 'frame_action_failed';
-          lastMessage = useErr?.message || String(useErr);
-          continue;
-        }
-        for(let i=0;i<7;i++){
-          if((await probe([target]))[0]?.hasEye){confirmed=true;break;}
-          await delay(120,undefined,{signal});
-        }
-        if (confirmed) break;
-        lastReason = 'eye_not_confirmed';
-      }
-      if(!confirmed)return {status:'interrupted',reason:lastReason,inserted,frame:target,...(lastMessage?{message:lastMessage}:{})};
-      inserted++;
+    // 1. Always break the stronghold silverfish spawner first before touching frames.
+    if (spawners.length) {
+      spawnersBroken = await breakPortalRoomSpawners(spawners, roomMap, { call, signal });
     }
+
+    const remaining = [...pending];
+    let eyeEquipped = false;
+    const ensureEyeEquipped = async () => {
+      if (eyeEquipped) {
+        const curInv = stacks(await call('player.getInventory'));
+        if (curInv.some(item => item.id === eye && item.slot === 7)) return true;
+      }
+      const stack = stacks(await call('player.getInventory')).find(item => item.id === eye);
+      if (!stack) return false;
+      await call('fish.equip', { slot: stack.slot, hotbarSlot: 7 });
+      eyeEquipped = true;
+      return true;
+    };
+
+    // Sweep-insert every pending frame within interaction reach from the current standing spot,
+    // clicking all reachable frames in a tight burst and batch-verifying once.
+    const sweepInsertReachable = async ({ maxReach = 3.9 } = {}) => {
+      for (let pass = 0; pass < 2 && remaining.length > 0; pass++) {
+        const self = await call('player.getState');
+        if (self.dimension !== 'minecraft:overworld' || self.health <= 10 || self.inLava) {
+          return { danger: true };
+        }
+        const px = Math.floor(self.x), pz = Math.floor(self.z);
+        const reachable = remaining
+          .map(frame => {
+            const eyeDist = Math.hypot(self.x - (frame.x + 0.5), (self.y + 1.62) - (frame.y + 0.5), self.z - (frame.z + 0.5));
+            const underfoot = (frame.x === px && frame.z === pz) ? 1 : 0;
+            return { frame, eyeDist, underfoot };
+          })
+          .filter(x => x.eyeDist <= maxReach)
+          .sort((a, b) => a.underfoot - b.underfoot || a.eyeDist - b.eyeDist);
+        if (!reachable.length) break;
+        if (self.sneaking) await clearSneak(call, signal);
+        const attempted = [];
+        for (const { frame } of reachable) {
+          if (!(await ensureEyeEquipped())) return { exhausted: true };
+          const target = { x: frame.x, y: frame.y, z: frame.z };
+          try {
+            await call('fish.useBlock', target);
+            attempted.push(frame);
+          } catch (useErr) {
+            signal?.throwIfAborted();
+          }
+        }
+        if (!attempted.length) break;
+        let newlyConfirmed = 0;
+        for (let check = 0; check < 4 && attempted.length > 0; check++) {
+          if (check > 0) await delay(90, undefined, { signal });
+          const states = await probe(attempted.map(f => ({ x: f.x, y: f.y, z: f.z })));
+          for (let i = attempted.length - 1; i >= 0; i--) {
+            if (states[i]?.hasEye) {
+              const f = attempted[i];
+              const rIdx = remaining.findIndex(r => r.x === f.x && r.z === f.z);
+              if (rIdx >= 0) {
+                remaining.splice(rIdx, 1);
+                inserted++;
+                newlyConfirmed++;
+              }
+              attempted.splice(i, 1);
+            }
+          }
+        }
+        if (newlyConfirmed === 0) break;
+      }
+      return { ok: true };
+    };
+
+    // 2. Build clockwise 16-node perimeter ring on top of the 5x5 portal frame (12 frames + 4 corners).
+    const ringNodes = [
+      { ox: -1, oz: -2, isCorner: false }, { ox: 0, oz: -2, isCorner: false }, { ox: 1, oz: -2, isCorner: false },
+      { ox: 2, oz: -2, isCorner: true },
+      { ox: 2, oz: -1, isCorner: false }, { ox: 2, oz: 0, isCorner: false }, { ox: 2, oz: 1, isCorner: false },
+      { ox: 2, oz: 2, isCorner: true },
+      { ox: 1, oz: 2, isCorner: false }, { ox: 0, oz: 2, isCorner: false }, { ox: -1, oz: 2, isCorner: false },
+      { ox: -2, oz: 2, isCorner: true },
+      { ox: -2, oz: 1, isCorner: false }, { ox: -2, oz: 0, isCorner: false }, { ox: -2, oz: -1, isCorner: false },
+      { ox: -2, oz: -2, isCorner: true },
+    ].map((n, idx) => ({ ...n, idx, x: center.x + n.ox, y: center.y, z: center.z + n.oz }));
+
+    const nodeHeadroomClear = (node) =>
+      isPassableBody(cellAt(node.x, center.y + 1, node.z)) &&
+      isPassableBody(cellAt(node.x, center.y + 2, node.z));
+    const onRingNode = (st, node) =>
+      st.onGround &&
+      Math.hypot(st.x - (node.x + 0.5), st.z - (node.z + 0.5)) < 0.65 &&
+      st.y >= center.y + 0.5 && st.y <= center.y + 1.45;
+
+    const findPlayerRingIdx = (st) => {
+      if (st.y < center.y + 0.45 || st.y > center.y + 1.55) return -1;
+      let best = -1, bestD = 0.85;
+      for (const n of ringNodes) {
+        const d = Math.hypot(st.x - (n.x + 0.5), st.z - (n.z + 0.5));
+        if (d < bestD) { bestD = d; best = n.idx; }
+      }
+      return best;
+    };
+
+    const navigateToRingNode = async (node, timeoutMs = 7000) => {
+      const target = { x: node.x + 0.5, y: center.y + 1, z: node.z + 0.5 };
+      await call('fish.navigate', { ...target, reach: 0.45 });
+      const until = Date.now() + timeoutMs;
+      while (Date.now() < until) {
+        const st = await call('player.getState');
+        if (st.inLava || st.health <= 10) { await call('fish.cancel').catch(() => {}); return { danger: true }; }
+        if (onRingNode(st, node)) { await call('fish.cancel').catch(() => {}); return { arrived: true }; }
+        await delay(110, undefined, { signal });
+      }
+      await call('fish.cancel').catch(() => {});
+      return { arrived: false };
+    };
+
+    const ensureCornerBridge = async (cornerNode) => {
+      const curBlock = cellAt(cornerNode.x, center.y, cornerNode.z);
+      if (isSolidStandable(curBlock)) return true;
+      if (typeof place !== 'function') return false;
+      const inv = stacks(await call('player.getInventory'));
+      const filler = ringCornerFillers.find(id => inv.some(s => s.id === id && s.count > 0));
+      if (!filler) return false;
+      try {
+        await place({ x: cornerNode.x, y: center.y, z: cornerNode.z, item: filler });
+        eyeEquipped = false;
+        const [placed] = await probe([{ x: cornerNode.x, y: center.y, z: cornerNode.z }]);
+        if (isSolidStandable(placed)) {
+          roomMap.set(`${cornerNode.x},${center.y},${cornerNode.z}`, placed);
+          return true;
+        }
+      } catch (err) {
+        signal?.throwIfAborted();
+      }
+      return false;
+    };
+
+    const sneakStepToAdjacentNode = async (nextNode) => {
+      const before = await call('player.getState');
+      const tx = nextNode.x + 0.5, tz = nextNode.z + 0.5;
+      try {
+        await call('control.lookAt', { x: tx, y: center.y + 1.35, z: tz });
+        await call('control.setInput', { forward: true, back: false, left: false, right: false, jump: false, sneak: true, sprint: false });
+        const started = Date.now();
+        const until = started + 1400;
+        let moved = false;
+        while (Date.now() < until) {
+          const st = await call('player.getState');
+          if (st.inLava || st.health <= 10) return { danger: true };
+          if (Math.hypot(st.x - before.x, st.z - before.z) > 0.08) moved = true;
+          if (Math.hypot(st.x - tx, st.z - tz) < 0.45 && st.y >= center.y + 0.5) {
+            return { arrived: true };
+          }
+          // In mocked/no-physics environments or if wedged on frame lip, fall back to navigate quickly.
+          if (!moved && Date.now() - started >= 320) break;
+          await call('control.lookAt', { x: tx, y: center.y + 1.35, z: tz }).catch(() => {});
+          await delay(70, undefined, { signal });
+        }
+      } finally {
+        await clearSneak(call, signal);
+      }
+      return navigateToRingNode(nextNode, 3200);
+    };
+
+    // Quick sweep from starting spot first
+    const initSweep = await sweepInsertReachable();
+    if (initSweep.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+    if (initSweep.exhausted) return { status: 'interrupted', reason: 'eyes_exhausted', inserted, spawnersBroken };
+
+    // Step onto the frame ring and walk around it until all 12 eyes are placed!
+    if (remaining.length > 0) {
+      let self = await call('player.getState');
+      let curIdx = findPlayerRingIdx(self);
+      if (curIdx < 0) {
+        const entryCandidates = ringNodes
+          .filter(n => !n.isCorner && nodeHeadroomClear(n))
+          .map(n => {
+            // Prefer frames adjacent to a solid walkway/stairs on the outside (the portal entrance edge).
+            const adjSolid = [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dz]) => {
+              if (Math.abs(n.ox + dx) <= 1 && Math.abs(n.oz + dz) <= 1) return false;
+              return standFloorTier(cellAt(n.x + dx, center.y, n.z + dz)) !== null ||
+                standFloorTier(cellAt(n.x + dx, center.y - 1, n.z + dz)) !== null;
+            }) ? 0 : 1;
+            const d = Math.hypot((n.x + 0.5) - self.x, (center.y + 1) - self.y, (n.z + 0.5) - self.z);
+            return { n, adjSolid, d };
+          })
+          .sort((a, b) => a.adjSolid - b.adjSolid || a.d - b.d);
+
+        for (const { n } of entryCandidates.slice(0, 4)) {
+          const nav = await navigateToRingNode(n, 7000);
+          if (nav.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+          if (nav.arrived) { curIdx = n.idx; break; }
+        }
+      }
+
+      if (curIdx >= 0) {
+        const firstOnRing = await sweepInsertReachable();
+        if (firstOnRing.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+        if (firstOnRing.exhausted) return { status: 'interrupted', reason: 'eyes_exhausted', inserted, spawnersBroken };
+
+        let walkDir = 1;
+        let dirFlipped = false;
+        for (let step = 0; step < 18 && remaining.length > 0; step++) {
+          const stNow = await call('player.getState');
+          const actualIdx = findPlayerRingIdx(stNow);
+          if (actualIdx >= 0) curIdx = actualIdx;
+
+          // Choose shortest ring direction toward any node that can reach a remaining frame
+          if (step === 0) {
+            const targetIndices = ringNodes
+              .filter(n => !n.isCorner && remaining.some(f =>
+                Math.hypot((n.x + 0.5) - (f.x + 0.5), (center.y + 0.8125 + 1.62) - (f.y + 0.5), (n.z + 0.5) - (f.z + 0.5)) <= 3.85 &&
+                !(n.x === f.x && n.z === f.z)
+              ))
+              .map(n => n.idx);
+            if (targetIndices.length) {
+              const bestCw = Math.min(...targetIndices.map(t => (t - curIdx + 16) % 16));
+              const bestCcw = Math.min(...targetIndices.map(t => (curIdx - t + 16) % 16));
+              walkDir = bestCw <= bestCcw ? 1 : -1;
+            }
+          }
+
+          const nextIdx = (curIdx + walkDir + 16) % 16;
+          const nextNode = ringNodes[nextIdx];
+          if (!nodeHeadroomClear(nextNode)) {
+            if (!dirFlipped) { walkDir = -walkDir; dirFlipped = true; continue; }
+            break;
+          }
+
+          let movedOk = false;
+          if (nextNode.isCorner) {
+            const bridged = await ensureCornerBridge(nextNode);
+            if (bridged) {
+              const res = await sneakStepToAdjacentNode(nextNode);
+              if (res.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+              movedOk = res.arrived;
+              if (movedOk) curIdx = nextIdx;
+            } else {
+              // No block to bridge corner: try navigating directly to the frame right past the corner
+              const afterCornerIdx = (nextIdx + walkDir + 16) % 16;
+              const afterNode = ringNodes[afterCornerIdx];
+              const res = await navigateToRingNode(afterNode, 5500);
+              if (res.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+              movedOk = res.arrived;
+              if (movedOk) curIdx = afterCornerIdx;
+            }
+          } else {
+            const res = await sneakStepToAdjacentNode(nextNode);
+            if (res.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+            movedOk = res.arrived;
+            if (movedOk) curIdx = nextIdx;
+          }
+
+          if (!movedOk) {
+            if (!dirFlipped) { walkDir = -walkDir; dirFlipped = true; continue; }
+            break;
+          }
+
+          const sw = await sweepInsertReachable();
+          if (sw.danger) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+          if (sw.exhausted) return { status: 'interrupted', reason: 'eyes_exhausted', inserted, spawnersBroken };
+        }
+      }
+    }
+
+    // 3. Fallback: if any frame still remains (e.g. obstructed ceiling over frame), use safe perimeter spots.
+    if (remaining.length > 0) {
+      const safeSpots = [];
+      for (let ox = -4; ox <= 4; ox++) {
+        for (let oz = -4; oz <= 4; oz++) {
+          if (Math.abs(ox) <= 1 && Math.abs(oz) <= 1) continue;
+          const sx = center.x + ox;
+          const sz = center.z + oz;
+          for (let dy = -2; dy <= 1; dy++) {
+            const sy = center.y + dy;
+            const floor = cellAt(sx, sy - 1, sz);
+            const tier = standFloorTier(floor);
+            if (tier === null) continue;
+            if (!isPassableBody(cellAt(sx, sy, sz)) || !isPassableBody(cellAt(sx, sy + 1, sz))) continue;
+            const nearLava = [[1,0],[-1,0],[0,1],[0,-1]].some(([nx,nz]) => {
+              const b1 = cellAt(sx + nx, sy - 1, sz + nz);
+              const b2 = cellAt(sx + nx, sy - 2, sz + nz);
+              return /lava/.test(String(b1?.id || '')) || /lava/.test(String(b2?.id || ''));
+            }) ? 1 : 0;
+            safeSpots.push({ x: sx, y: sy, z: sz, tier, nearLava });
+          }
+        }
+      }
+      while (remaining.length > 0) {
+        const self = await call('player.getState');
+        if (self.dimension !== 'minecraft:overworld' || self.health <= 10 || self.inLava) {
+          return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+        }
+        remaining.sort((a, b) => Math.hypot(a.x + 0.5 - self.x, a.z + 0.5 - self.z) - Math.hypot(b.x + 0.5 - self.x, b.z + 0.5 - self.z));
+        const frame = remaining.shift();
+        const target = { x: frame.x, y: frame.y, z: frame.z };
+        const spotCandidates = safeSpots
+          .map(spot => {
+            const eyeDist = Math.hypot((spot.x + 0.5) - (frame.x + 0.5), (spot.y + 1.62) - (frame.y + 0.5), (spot.z + 0.5) - (frame.z + 0.5));
+            const sameColumn = (spot.x === frame.x && spot.z === frame.z) ? 1 : 0;
+            const dy = spot.y - frame.y;
+            const heightPenalty = dy === 0 ? 0 : dy === 1 ? 1 : dy === -1 ? 2 : 3;
+            const closeEye = eyeDist <= 3.6 ? 0 : 1;
+            const moveDist = Math.hypot((spot.x + 0.5) - self.x, spot.y - self.y, (spot.z + 0.5) - self.z);
+            return { ...spot, eyeDist, sameColumn, heightPenalty, closeEye, moveDist };
+          })
+          .filter(spot => spot.eyeDist <= 4.25)
+          .sort((a, b) =>
+            a.sameColumn - b.sameColumn ||
+            a.heightPenalty - b.heightPenalty ||
+            a.tier - b.tier ||
+            a.nearLava - b.nearLava ||
+            a.closeEye - b.closeEye ||
+            a.moveDist - b.moveDist ||
+            a.eyeDist - b.eyeDist
+          );
+        if (!spotCandidates.length) return { status: 'interrupted', reason: 'no_safe_frame_position', inserted, spawnersBroken, frame: target };
+
+        let confirmed = false;
+        let lastReason = 'frame_unreachable';
+        let lastMessage = '';
+        for (const stand of spotCandidates.slice(0, 6)) {
+          const curSelf = await call('player.getState');
+          if (curSelf.dimension !== 'minecraft:overworld' || curSelf.health <= 10 || curSelf.inLava) {
+            return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+          }
+          const at = { x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5 };
+          const reached = state => state.onGround && Math.hypot(state.x - at.x, state.z - at.z) < 0.75 && Math.abs(state.y - at.y) <= 0.65;
+          if (!reached(curSelf)) {
+            await call('fish.navigate', { ...at, reach: 0.65 });
+            const until = Date.now() + 6000;
+            let arrived = false;
+            while (Date.now() < until) {
+              const current = await call('player.getState');
+              if (current.inLava || current.health <= 10) return { status: 'interrupted', reason: 'player_danger', inserted, spawnersBroken };
+              if (reached(current)) { arrived = true; break; }
+              await delay(120, undefined, { signal });
+            }
+            await call('fish.cancel');
+            if (!arrived) { lastReason = 'frame_unreachable'; continue; }
+          }
+          if (!(await ensureEyeEquipped())) return { status: 'interrupted', reason: 'eyes_exhausted', inserted, spawnersBroken };
+          try {
+            await call('fish.useBlock', target);
+          } catch (useErr) {
+            signal?.throwIfAborted();
+            lastReason = 'frame_action_failed';
+            lastMessage = useErr?.message || String(useErr);
+            continue;
+          }
+          for (let i = 0; i < 7; i++) {
+            if ((await probe([target]))[0]?.hasEye) { confirmed = true; break; }
+            await delay(120, undefined, { signal });
+          }
+          if (confirmed) break;
+          lastReason = 'eye_not_confirmed';
+        }
+        if (!confirmed) return { status: 'interrupted', reason: lastReason, inserted, spawnersBroken, frame: target, ...(lastMessage ? { message: lastMessage } : {}) };
+        inserted++;
+      }
+    }
+
     const cells=await probe([-1,0,1].flatMap(dx=>[-1,0,1].map(dz=>({x:center.x+dx,y:center.y,z:center.z+dz}))));
     return cells.every(block=>block.id==='minecraft:end_portal')
-      ? {status:'succeeded',inserted,entry:center}
-      : {status:'interrupted',reason:'end_portal_not_confirmed',inserted};
+      ? {status:'succeeded',inserted,spawnersBroken,entry:center}
+      : {status:'interrupted',reason:'end_portal_not_confirmed',inserted,spawnersBroken};
   } catch(error) {
     signal?.throwIfAborted();
-    return {status:'interrupted',reason:'frame_action_failed',inserted,message:error.message};
-  } finally {await call('fish.cancel').catch(()=>{});}
+    return {status:'interrupted',reason:'frame_action_failed',inserted,spawnersBroken,message:error.message};
+  } finally {
+    await call('control.stop').catch(()=>{});
+    await call('fish.cancel').catch(()=>{});
+  }
 }
