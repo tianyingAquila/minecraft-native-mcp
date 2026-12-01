@@ -2,7 +2,7 @@
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/tianyingaquila-minecraft-native-mcp-16hc3z?v=e65ccf78034beeeb7eb5c91e1fba6ca2)](https://m8ven.ai/mcp/tianyingaquila-minecraft-native-mcp-16hc3z?s=readme)
 
-[English](docs/README.en.md) · [兼容与验证](docs/compatibility.md) · [架构与开发](docs/architecture.md) · [直播扩展](docs/streaming.md) · 中文开发记录：[使用与恢复](docs/使用说明.md) · [验收记录](docs/验收.md) · [通关复盘与独立验收](docs/通关复盘与独立验收.md)
+[English](docs/README.en.md) · [兼容与验证](docs/compatibility.md) · [架构与开发](docs/architecture.md) · [直播扩展](docs/streaming.md) · 中文开发记录：[使用与恢复](docs/使用说明.md) · [验收记录](docs/验收.md) · [通关复盘与独立验收](docs/通关复盘与独立验收.md) · [场景验收（2026-12）](docs/场景验收-2026-12.md)
 
 让 DeepSeek 或其他 MCP 客户端操作真正的 Minecraft Java 生存玩家。保留原生第一视角、血条、饱食度和物品栏，提供空间概览、采集合成、寻路战斗、连续矿道和异常截图诊断。容器观察统一提供真实槽位/用途、空格、光标持物、原生取放条件和可用进度；熔炉等窗口会给出明确阻塞原因。移动镜头跟随寻路方向，空间摘要包含真实群系和可见环境线索；遇到新线索时，长段机械任务会提前交回模型评估探索机会。
 
