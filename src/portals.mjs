@@ -366,9 +366,9 @@ async function jumpIntoEndPortal(pos,initial,{call,signal}) {
   }).sort((a,b)=>(a.onFrame===b.onFrame?0:a.onFrame?-1:1)||Math.abs(a.dy)-Math.abs(b.dy)||a.dist-b.dist);
 
   try {
-    // Fast path: if the player is already standing on/above a frame rim within 3.2 blocks horizontally, leap straight in!
+    // Fast path: if the player is already standing on/above the frame rim or adjacent corner within 4.5 blocks horizontally, leap straight in!
     const hDistInit = Math.hypot(initial.x-center.x, initial.z-center.z);
-    if (hDistInit <= 3.1 && initial.y >= pos.y + 0.5 && initial.y <= pos.y + 2.5) {
+    if (hDistInit <= 4.5 && initial.y >= pos.y - 0.1 && initial.y <= pos.y + 3.0) {
       const quick = await leapIntoCenter();
       if (quick) return quick;
     }
