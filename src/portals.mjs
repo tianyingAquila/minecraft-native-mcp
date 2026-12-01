@@ -312,48 +312,93 @@ async function jumpIntoEndPortal(pos,initial,{call,signal}) {
   const surface=(await probe(offsets.flatMap(dx=>offsets.map(dz=>({x:pos.x+dx,y:pos.y,z:pos.z+dz}))))).filter(block=>block.id==='minecraft:end_portal');
   if(surface.length!==9) return {status:'interrupted',reason:'end_portal_surface_not_confirmed'};
   const center={x:Math.min(...surface.map(block=>block.x))+1.5,y:pos.y,z:Math.min(...surface.map(block=>block.z))+1.5};
-  const candidates=Object.values(normals).flatMap(([dx,dz])=>[0,-1,-2].map(dy=>({stand:{x:Math.floor(center.x)+3*dx,y:pos.y+dy,z:Math.floor(center.z)+3*dz},edge:{x:Math.floor(center.x)+2*dx,y:pos.y,z:Math.floor(center.z)+2*dz},dy})));
-  const surroundings=await probe(candidates.flatMap(({stand,edge})=>[{...stand,y:stand.y-1},stand,{...stand,y:stand.y+1},edge,{...edge,y:pos.y+1},{...edge,y:pos.y+2}]));
-  const safe = candidates.flatMap(({stand,dy},index)=>{
-    const [floor,feet,head,edge,over,above]=surroundings.slice(index*6,index*6+6);
-    const tier = standFloorTier(floor);
-    if(tier===null||tier>1||edge?.id!==endFrame||![feet,head,over,above].every(isPassableBody)) return [];
-    return [{x:stand.x+.5,y:stand.y,z:stand.z+.5,dy,tier}];
-  }).sort((a,b)=>a.tier-b.tier||Math.abs(a.dy)-Math.abs(b.dy)||Math.hypot(a.x-initial.x,a.z-initial.z)-Math.hypot(b.x-initial.x,b.z-initial.z))[0];
-  if(!safe)return {status:'interrupted',reason:'no_safe_jump_approach'};
   const receipt=state=>({status:'succeeded',from:initial.dimension,to:state.dimension,arrival:{x:state.x,y:state.y,z:state.z}});
-  try {
-    await call('fish.navigate',{...safe,reach:.4,allowBreak:false});
-    const nearUntil=Date.now()+7000;
-    while(true) {
-      const state=await call('player.getState');
-      if(state.dimension!==initial.dimension)return receipt(state);
-      if(state.health<=8||state.inLava)return {status:'interrupted',reason:'player_danger'};
-      if(state.onGround&&Math.hypot(state.x-safe.x,state.z-safe.z)<.55&&Math.abs(state.y-safe.y)<=.65)break;
-      if(Date.now()>=nearUntil)return {status:'interrupted',reason:'jump_position_unreachable'};
-      await delay(120,undefined,{signal});
-    }
-    await call('fish.cancel');
+
+  const leapIntoCenter = async () => {
     const start=await call('player.getState');
-    await call('control.lookAt',{x:center.x,y:start.y+1.62,z:center.z});
+    if(start.dimension!==initial.dimension)return receipt(start);
+    await call('control.stop').catch(()=>{});
+    await call('control.lookAt',{x:center.x,y:pos.y+.3,z:center.z});
     await call('control.setInput',{forward:true,jump:true,sprint:false,sneak:false});
-    const jumpUntil=Date.now()+2400;
+    const jumpUntil=Date.now()+2800;
     while(Date.now()<jumpUntil) {
       const state=await call('player.getState');
       if(state.dimension!==initial.dimension)return receipt(state);
       if(state.health<=8||state.inLava)return {status:'interrupted',reason:'player_danger'};
-      if(Math.abs(state.x-center.x)<.95&&Math.abs(state.z-center.z)<.95)break;
+      if(Math.abs(state.x-center.x)<.85&&Math.abs(state.z-center.z)<.85&&Math.abs(state.y-pos.y)<=1.2)break;
+      await call('control.lookAt',{x:center.x,y:pos.y+.3,z:center.z}).catch(()=>{});
       await delay(60,undefined,{signal});
     }
-    await call('control.stop');
+    await call('control.stop').catch(()=>{});
     const transferUntil=Date.now()+4500;
     while(Date.now()<transferUntil) {
       const state=await call('player.getState');
       if(state.dimension!==initial.dimension)return receipt(state);
       await delay(150,undefined,{signal});
     }
-    return {status:'interrupted',reason:'end_portal_dimension_unchanged'};
-  } finally {await call('fish.cancel').catch(()=>{});}
+    return null;
+  };
+
+  // Candidate approaches: include standing directly ON any of the 12 frames (best!) plus outer walkway spots at dy=0/-1 (never dy=-2, which is too low to jump over the frame!).
+  const outerCandidates = Object.values(normals).flatMap(([dx,dz])=>[0,-1].map(dy=>({
+    stand:{x:Math.floor(center.x)+3*dx,y:pos.y+dy,z:Math.floor(center.z)+3*dz},
+    edge:{x:Math.floor(center.x)+2*dx,y:pos.y,z:Math.floor(center.z)+2*dz},
+    dy,
+    onFrame:false,
+  })));
+  const frameCandidates = [-1,0,1].flatMap(offset=>[
+    {x:Math.floor(center.x)+offset,y:pos.y,z:Math.floor(center.z)-2},
+    {x:Math.floor(center.x)+offset,y:pos.y,z:Math.floor(center.z)+2},
+    {x:Math.floor(center.x)-2,y:pos.y,z:Math.floor(center.z)+offset},
+    {x:Math.floor(center.x)+2,y:pos.y,z:Math.floor(center.z)+offset},
+  ]).map(edge=>({stand:{x:edge.x,y:pos.y+1,z:edge.z},edge,dy:0,onFrame:true}));
+  const allCandidates = [...frameCandidates, ...outerCandidates];
+  const surroundings = await probe(allCandidates.flatMap(({stand,edge})=>[{...stand,y:stand.y-1},stand,{...stand,y:stand.y+1},edge,{...edge,y:pos.y+1},{...edge,y:pos.y+2}]));
+  const safeList = allCandidates.flatMap(({stand,dy,onFrame},index)=>{
+    const [floor,feet,head,edge,over,above]=surroundings.slice(index*6,index*6+6);
+    if(edge?.id!==endFrame||![feet,head,over,above].every(isPassableBody)) return [];
+    if(!onFrame){
+      const tier = standFloorTier(floor);
+      if(tier===null||tier>1) return [];
+    }
+    const dist = Math.hypot((stand.x+.5)-initial.x,(stand.y)-initial.y,(stand.z+.5)-initial.z);
+    return [{x:stand.x+.5,y:stand.y,z:stand.z+.5,dy,onFrame,dist}];
+  }).sort((a,b)=>(a.onFrame===b.onFrame?0:a.onFrame?-1:1)||Math.abs(a.dy)-Math.abs(b.dy)||a.dist-b.dist);
+
+  try {
+    // Fast path: if the player is already standing on/above a frame rim within 3.2 blocks horizontally, leap straight in!
+    const hDistInit = Math.hypot(initial.x-center.x, initial.z-center.z);
+    if (hDistInit <= 3.1 && initial.y >= pos.y + 0.5 && initial.y <= pos.y + 2.5) {
+      const quick = await leapIntoCenter();
+      if (quick) return quick;
+    }
+    if(!safeList.length)return {status:'interrupted',reason:'no_safe_jump_approach'};
+    let reachedAny = false;
+    for (const safe of safeList.slice(0, 4)) {
+      await call('fish.navigate',{x:safe.x,y:safe.y,z:safe.z,reach:.45,allowBreak:false});
+      const nearUntil=Date.now()+7000;
+      let arrived=false;
+      while(Date.now()<nearUntil) {
+        const state=await call('player.getState');
+        if(state.dimension!==initial.dimension)return receipt(state);
+        if(state.health<=8||state.inLava)return {status:'interrupted',reason:'player_danger'};
+        const yMatch = safe.onFrame
+          ? (state.y >= pos.y + 0.5 && state.y <= pos.y + 1.45)
+          : (Math.abs(state.y - safe.y) <= 0.65);
+        if(state.onGround&&Math.hypot(state.x-safe.x,state.z-safe.z)<.65&&yMatch){arrived=true;break;}
+        await delay(120,undefined,{signal});
+      }
+      await call('fish.cancel').catch(()=>{});
+      if(!arrived) continue;
+      reachedAny = true;
+      const res = await leapIntoCenter();
+      if (res) return res;
+    }
+    return {status:'interrupted',reason:reachedAny?'end_portal_dimension_unchanged':'jump_position_unreachable'};
+  } finally {
+    await call('control.stop').catch(()=>{});
+    await call('fish.cancel').catch(()=>{});
+  }
 }
 
 async function jumpIntoEndExitPortal(pos,initial,{call,signal}) {
@@ -761,12 +806,12 @@ export async function activateEndPortal({x,y,z}, {call,signal,place}) {
         await call('control.lookAt', { x: tx, y: center.y + 1.35, z: tz });
         await call('control.setInput', { forward: true, back: false, left: false, right: false, jump: false, sneak: true, sprint: false });
         const started = Date.now();
-        const until = started + 1600;
+        const until = started + 2600;
         while (Date.now() < until) {
           const st = await call('player.getState');
           if (st.inLava || st.health <= 10) return { danger: true };
           if (Math.hypot(st.x - before.x, st.z - before.z) > 0.08) moved = true;
-          if (Math.hypot(st.x - tx, st.z - tz) < 0.45 && st.y >= center.y + 0.5) {
+          if (Math.hypot(st.x - tx, st.z - tz) < 0.48 && st.y >= center.y + 0.5) {
             return { arrived: true };
           }
           // In mocked/no-physics environments (player didn't move at all), fall back to navigate quickly.
