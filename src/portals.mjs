@@ -362,8 +362,21 @@ async function jumpIntoEndPortal(pos,initial,{call,signal}) {
       if(tier===null||tier>1) return [];
     }
     const dist = Math.hypot((stand.x+.5)-initial.x,(stand.y)-initial.y,(stand.z+.5)-initial.z);
-    return [{x:stand.x+.5,y:stand.y,z:stand.z+.5,dy,onFrame,dist}];
-  }).sort((a,b)=>(a.onFrame===b.onFrame?0:a.onFrame?-1:1)||Math.abs(a.dy)-Math.abs(b.dy)||a.dist-b.dist);
+    const sideKey = Math.abs(edge.x - Math.floor(center.x)) >= Math.abs(edge.z - Math.floor(center.z))
+      ? (edge.x > center.x ? 'east' : 'west')
+      : (edge.z > center.z ? 'south' : 'north');
+    return [{x:stand.x+.5,y:stand.y,z:stand.z+.5,dy,onFrame,dist,sideKey}];
+  }).sort((a,b)=>Math.abs(a.y-initial.y)-Math.abs(b.y-initial.y)||(a.onFrame===b.onFrame?0:a.onFrame?-1:1)||Math.abs(a.dy)-Math.abs(b.dy)||a.dist-b.dist);
+
+  // Pick one best approach per cardinal side first so we never waste all 4 attempts on one blocked side.
+  const orderedSafe = [];
+  const seenSides = new Set();
+  for (const s of safeList) {
+    if (!seenSides.has(s.sideKey)) { seenSides.add(s.sideKey); orderedSafe.push(s); }
+  }
+  for (const s of safeList) {
+    if (!orderedSafe.includes(s)) orderedSafe.push(s);
+  }
 
   try {
     // Fast path: if the player is already standing on/above the frame rim or adjacent corner within 4.5 blocks horizontally, leap straight in!
@@ -372,9 +385,9 @@ async function jumpIntoEndPortal(pos,initial,{call,signal}) {
       const quick = await leapIntoCenter();
       if (quick) return quick;
     }
-    if(!safeList.length)return {status:'interrupted',reason:'no_safe_jump_approach'};
+    if(!orderedSafe.length)return {status:'interrupted',reason:'no_safe_jump_approach'};
     let reachedAny = false;
-    for (const safe of safeList.slice(0, 4)) {
+    for (const safe of orderedSafe.slice(0, 4)) {
       await call('fish.navigate',{x:safe.x,y:safe.y,z:safe.z,reach:.45,allowBreak:false});
       const nearUntil=Date.now()+7000;
       let arrived=false;

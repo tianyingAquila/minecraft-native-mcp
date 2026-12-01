@@ -568,6 +568,12 @@ export class ClientActions {
         let craftBeforeCount = 0;
         // A sneak key left held by an earlier action makes the crafting-table right-click place a block instead
         // ("Stop sneaking first", R14c). Release every movement key before crafting.
+        if (name === 'collect_blocks' && Array.isArray(parsed.blocks) && parsed.blocks.some(b => /(?:^|:)end_stone$/.test(String(b)))) {
+          const stNow = await this.bridge.call('player.getState', {}, { signal: combined }).catch(() => null);
+          if (stNow?.dimension === 'minecraft:the_end') {
+            throw new Error('末地遍地都是末地石，不要用 collect_blocks 采 end_stone（会原地空转并吃龙息）。请直接用 dig_tunnel（例如 down 3 → level 12 → up 3）快速安全采集末地石。');
+          }
+        }
         if (name === 'craft_item') await this.bridge.call('control.stop', {}, { signal: combined }).catch(() => {});
         if (name === 'craft_item' && typeof parsed.item === 'string') {
           const shortItem = parsed.item.replace(/^minecraft:/, '');

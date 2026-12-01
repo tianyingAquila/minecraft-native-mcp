@@ -30,7 +30,12 @@ export async function digTunnel(args, {call, signal, discover, placeFloor, equip
     if (self.health<initial.health-.1 || self.health<=10 || (self.air??300)<100 || self.inWater) stop('player_danger');
   };
   const checkHostiles = async (self, nearby) => {
-    const closeHostiles=(nearby?.entities||[]).filter(e=>e.distance<6 && Math.abs((e.y??self.y)-self.y)<=2.6);
+    const closeHostiles=(nearby?.entities||[]).filter(e => {
+      if (!(e.distance < 6 && Math.abs((e.y??self.y)-self.y) <= 2.6)) return false;
+      // Neutral endermen wandering on the End island should not insta-abort end_stone tunneling unless right on top of the player.
+      if (self.dimension === 'minecraft:the_end' && e.type === 'minecraft:enderman' && e.distance >= 2.2) return false;
+      return true;
+    });
     if (!closeHostiles.length) return;
     let threat=closeHostiles.find(e=>e.distance<2.6 || e.x===undefined || e.z===undefined);
     if (!threat) {
