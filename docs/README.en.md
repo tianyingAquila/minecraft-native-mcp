@@ -22,7 +22,7 @@ The environment checklist shows what is ready, what will be installed automatica
 
 Fabric launch metadata and library checksums for the supported versions are bundled, so normal preparation does not repeatedly contact the Fabric metadata API. Existing runtime files are still hash-checked. Missing/corrupt bundled metadata and cache fall back to a bounded download (15seconds per request, at most3attempts), which is cached after success. Missing runtime JARs still require a network download.
 
-Default runtime120minutes; regeneration I, resistance I, night vision I and keepInventory are declared to the model. Pause freezes and saves; stop closes the game. The official API balance guard retains CNY1. The dashboard uses its own model configuration rather than inheriting the active DSH chat model.
+Default runtime120minutes; regeneration I, resistance I, night vision I, keepInventory, neutral crossbow piglins and a raised piglin ender-pearl barter rate (about 30% instead of about 2%) are declared to the model. Pause freezes and saves; stop closes the game. The official API balance guard retains CNY1. The dashboard uses its own model configuration rather than inheriting the active DSH chat model.
 
 Bounded continuous melee lets the model choose an observed target and an available weapon, while the executor pursues and respects native attack cooldowns. Manual attacks remain available; ranged and explosive targets need other tactics. Passive waits last at most5seconds, with no more than two consecutive requests. Stalled play triggers diagnosis, replanning or a locally verified escape rather than a no-progress session stop. Manual pause, duration, balance and connection protections remain active.
 
