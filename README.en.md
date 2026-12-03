@@ -23,7 +23,7 @@ This is a set of MCP tools plus a small local dashboard. It takes over a **real 
 On 1 December 2026, DeepSeek V4.1 Flash started empty-handed in a random-seed survival world, worked its way up to the Ender Dragon, killed it, and jumped through the exit portal home. The `[Free the End]` advancement is in the save.
 
 > [!NOTE]
-> DeepSeek doesn't do this alone. The one actually playing is always DeepSeek, but you can add a stronger AI as a commander that looks at the whole map every three minutes and gives advice, and complex moves are pre-built as ready-made routines. Every in-game action is a tool call made by DeepSeek itself.
+> DeepSeek doesn't do this alone. The one actually playing is always DeepSeek, but you can add a stronger AI as a commander that looks at the whole map every three minutes and gives advice, and complex moves are pre-built as ready-made routines. Every in-game action is a tool call made by DeepSeek itself (in this run, two steps were done by hand while debugging; the [run review](docs/通关复盘与独立验收.md) records them).
 
 ## How the run went
 
