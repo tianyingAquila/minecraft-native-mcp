@@ -1,15 +1,34 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-03)
 
-- Replace the autonomous loop’s 85KB history deletion with API-calibrated, roughly 500k-token summarization and durable memory; retain recent complete action groups, freeze the game/timer and show a persistent compaction bubble. Preserve history on failure/cancellation and count summary billing. No new dependency or model tool.
+The first release that has been played all the way to the Ender Dragon. On 2026-12-01 DeepSeek V4.1 Flash, as the executor, killed the dragon in a random-seed 1.21.4 survival world with a stronger model as commander and the assist rules below; two steps of that run were done by hand while debugging. The full record is in `docs/通关复盘与独立验收.md`.
 
-- Assisted random-world progression: bounded lava/structure/mob hints, budgeted native piglin bartering, crossbow-piglin neutrality for DeepSeekFish; only two new model tools. Native1.21.4 validation and per-version build status are recorded in docs/compatibility.md.
+**Play to the end**
+- Executor plus optional commander: a cheap model plays turn by turn; a stronger model, an outside agent (Claude Code, Codex, Antigravity) or a human can review the whole picture every three minutes and advise. The dashboard shows a live commander log and a box for human instructions.
+- The dashboard takes keys for DeepSeek, Alibaba Cloud Bailian, any OpenAI-compatible endpoint, Gemini, Claude or a custom gateway. Keys stay in the git-ignored `data/credentials.json`.
+- New routines for the long road: `locate_resource` (ores, lava, Nether fortress, blaze spawner, stronghold, End portal), `dig_to_position`, `return_to_surface`, `make_obsidian`, `farm_blaze_spawner`, `hunt_enderman`, gold-armour `barter_piglins`, `sleep_in_bed`, `activate_end_portal`, `cross_portal` (including the End exit portal), `bridge_gap`, `pillar`, `break_end_crystal` and `fight_dragon`.
+- Getting into the End and clearing crystals were re-tested on 8 fresh seeds: the spawner is broken first, all 12 eyes go in from the frame ring, the jump into the portal takes about 2 seconds, and pillar walls scale to the blocks you carry.
+- About 100k-token context compaction keeps long sessions coherent: the game freezes while it summarises, and history is kept if the summary fails.
 
+**Reliability and honesty**
+- Every world keeps an action log, `data/action-logs/<world>.jsonl`, recording each tool call, instruction, developer-hook call, automatic respawn, death and advancement, with who did it.
+- On the death screen, the program presses Respawn and tells the model, instead of spending a decision on it.
+- The `/api/dev` developer hooks are off unless `devApi` is enabled in local settings.
+- Model requests retry on network errors and 429/5xx responses; the game client no longer drops to AFK frame rates while the AI plays.
+- The standalone MCP server reports the package version and was checked from a third-party stdio client (59 tools).
 
-- Equip backpack items and melee weapons into hotbar slot 7, avoiding Baritone's automatic pickaxe slot. Verify the actual held item and durability before reporting a successful equip.
-- Update the direct Zod dependency and both installation lockfiles from 4.6.5 to 4.6.7 to address GHSA-mrhx-c7xc-m3w5. Existing release archives are unchanged.
-- Add the M8ven publisher-verification badge to the Chinese and English READMEs. Verification status and scan freshness are reported by M8ven.
+**Assist rules (all in the code, all reversible)**
+- Regeneration I, Resistance I and Night Vision; keep inventory.
+- Crossbow piglins don't target the player.
+- Piglin bartering gives ender pearls about 30% of the time (vanilla about 2%).
+- Resources and structures can be located by exact coordinates.
+
+**Also**
+- The README is rewritten in both languages; streaming docs are platform-neutral, with the console button opening any streaming app set in `companionPath`.
+- Zod updated to 4.6.7; equipping avoids Baritone's pickaxe slot and verifies the held item.
+
+**Known limits**: Windows x64 only; the Nether and End routines have only been played through on 1.21.4; the complete run had a commander, and no fresh seed has yet been played from scratch to the dragon in one go.
 
 ## 0.3.6
 

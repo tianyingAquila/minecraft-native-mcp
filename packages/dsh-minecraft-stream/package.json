@@ -1,6 +1,6 @@
 {
   "name": "dsh-minecraft-stream",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "index.mjs",
   "files": [
