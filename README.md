@@ -1,87 +1,169 @@
+<div align="center">
+
 # Minecraft Native MCP
 
+**让 AI 真的去玩 Minecraft：从撸第一棵树，一路打到末影龙。**
+
+[English](README.en.md) · [通关复盘](docs/通关复盘与独立验收.md) · [换种子实测](docs/场景验收-2026-12.md) · [直播接入](docs/streaming.md) · [更新记录](CHANGELOG.md)
+
+[![Build](https://github.com/tianyingAquila/minecraft-native-mcp/actions/workflows/build.yml/badge.svg)](https://github.com/tianyingAquila/minecraft-native-mcp/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/tianyingAquila/minecraft-native-mcp)](https://github.com/tianyingAquila/minecraft-native-mcp/releases/latest)
+[![License](https://img.shields.io/github/license/tianyingAquila/minecraft-native-mcp)](LICENSE)
+![Minecraft Java](https://img.shields.io/badge/Minecraft_Java-1.21_~_1.21.11-62B47A)
+![Platform](https://img.shields.io/badge/platform-Windows_x64-0078D6)
 [![M8ven Score](https://m8ven.ai/badge/mcp/tianyingaquila-minecraft-native-mcp-16hc3z?v=e65ccf78034beeeb7eb5c91e1fba6ca2)](https://m8ven.ai/mcp/tianyingaquila-minecraft-native-mcp-16hc3z?s=readme)
 
-[English](docs/README.en.md) · [兼容与验证](docs/compatibility.md) · [架构与开发](docs/architecture.md) · [直播扩展](docs/streaming.md) · 中文开发记录：[使用与恢复](docs/使用说明.md) · [验收记录](docs/验收.md) · [通关复盘与独立验收](docs/通关复盘与独立验收.md) · [场景验收（2026-12）](docs/场景验收-2026-12.md)
+![DeepSeek 击杀末影龙后，站在返回传送门前](.github/assets/end-victory.jpg)
 
-让 DeepSeek 或其他 MCP 客户端操作真正的 Minecraft Java 生存玩家。保留原生第一视角、血条、饱食度和物品栏，提供空间概览、采集合成、寻路战斗、连续矿道和异常截图诊断。容器观察统一提供真实槽位/用途、空格、光标持物、原生取放条件和可用进度；熔炉等窗口会给出明确阻塞原因。移动镜头跟随寻路方向，空间摘要包含真实群系和可见环境线索；遇到新线索时，长段机械任务会提前交回模型评估探索机会。
+<sub>2026-12-01 20:18，刚打完末影龙。柱顶是龙蛋，脚下是回家的传送门；身上没穿盔甲，手里是那把铁剑。</sub>
 
-## DSH 安装与开始
+</div>
 
-```powershell
-dsh plugin --profile desktop add https://github.com/tianyingAquila/minecraft-native-mcp/releases/latest/download/minecraft-native-mcp.tgz
+这是一套 MCP 工具，加上一个本地控制台。它接管一个**真正的 Minecraft Java 客户端**，就是你平时玩的那个，有第一人称画面、血条和背包，然后交给大模型去玩。
+
+2026 年 12 月 1 日，DeepSeek V4.1 Flash 在一个随机种子的生存世界里，从空手开局一路打到击杀末影龙，最后跳进返回传送门回家。存档里留着 `[Free the End]` 成就。
+
+> [!NOTE]
+> 先说清楚：这不是 DeepSeek 一个人单挑。世界开了几条辅助规则（常驻回血、死亡不掉落等），后半程还有一个更强的 AI 当“教练”，每三分钟看一眼全局给建议；拆水晶、打龙这类高难操作也提前写成了现成的招式。游戏里的操作基本都是 DeepSeek 自己调用工具完成的，有两步是开发时人工代做的。谁做了哪一步，[通关复盘](docs/通关复盘与独立验收.md)里都写着。
+
+## 这一局是怎么打下来的
+
+| 时间 | 发生了什么 |
+|---|---|
+| 11-27 14:12 | 新世界开局，做出第一个工作台 |
+| 11-27 15:46 | 挖到第一颗钻石 |
+| 11-28 03:47 | 浇水做出黑曜石，搭好地狱门，进入下界 |
+| 11-29 00:14 | 找到下界要塞，刷到第一根烈焰棒 |
+| 11-29 05:11 | 回主世界跑了一千多格，找到要塞 |
+| 11-30 04:17 | 插满 12 颗末影之眼，进入末地 |
+| 12-01 20:18 | 拆光 10 颗末地水晶，不穿甲用铁剑击杀末影龙 |
+
+角色累计在线约 14 小时，死了 73 次（开着死亡不掉落），打死 13 只烈焰人，合成了 12 颗末影之眼。前后跨了四天，中间是边玩边修工具：哪里卡住就停下来改，改完接着跑。之后又换了 8 个随机种子分段复测，最卡的“进末地”和“末地拆水晶”都明显顺了，见[换种子实测](docs/场景验收-2026-12.md)。
+
+## 它和一般的 Minecraft 机器人有什么不一样
+
+- **是真玩家，不是后台机器人。** 很多 AI 玩 MC 的项目用 Mineflayer 这类协议机器人，没有画面。这里控制的是真正的游戏客户端，你在屏幕上看到的，就是 AI 正在玩的那个世界，可以直接拿去直播。
+- **主意 AI 自己拿。** 先砍树还是先挖矿、什么时候下界、去哪找要塞，都由模型决定。程序只负责把“怎么做”做好：寻路、挖矿道、合成、连着砍怪。
+- **难的地方有招式。** 拆末地水晶要搭柱子爬上去，还得防着被龙撞下来；打龙要知道站哪、什么时候冲。这种很难让模型一步步手搓的事，都封装成了一次调用。打龙的站位是照着人类玩家手打一遍录下来的。
+- **便宜的手，聪明的脑。** 执行者用便宜的模型高频操作；可以再挂一个强模型当指挥者，每三分钟纵观全局，该说就说，没事就不打扰。指挥者可以填 Gemini、Claude 的 key，也可以直接让你手边的 Claude Code、Codex、Antigravity 来当，你自己也能随时插一句。
+- **看得见，能复盘。** 控制台实时滚动指挥记录；每局还会留一份行动日志，哪一步是 AI 做的、哪一步是指挥或人做的，一查就知道。
+
+<div align="center">
+<img src=".github/assets/console.png" width="760" alt="控制台：当前目标、指挥日志和人类插话框">
+<br><sub>控制台。中间是指挥者的巡检记录，下面那个框是给你插话用的。</sub>
+</div>
+
+## 快速开始
+
+你需要：Windows x64 电脑、已安装的正版 Minecraft Java（1.21 到 1.21.11 都行），以及一个模型的 API key（DeepSeek 官方、阿里云百炼、OpenAI 兼容接口、Gemini、Claude 都支持）。Java、Git、Python 都不用自己装。
+
+### 方式一：用 DSH（推荐）
+
+1. 安装插件：
+
+   ```powershell
+   dsh plugin --profile desktop add https://github.com/tianyingAquila/minecraft-native-mcp/releases/latest/download/minecraft-native-mcp.tgz
+   ```
+
+2. 重开 DSH，点输入框上方“标准模式”右边的 **Minecraft**，浏览器会打开控制台。
+3. 填执行者的 key（用 DeepSeek 官方的话可以留空，直接复用 DSH 里的），选个存档，点 **准备游戏**。第一次要下载游戏运行库，等几分钟。
+4. 准备好以后点 **开始冒险**，然后就可以看它玩了。想要指挥者，在“AI 模型与指挥者配置”里打开。
+
+### 方式二：接到你自己的 AI 客户端
+
+不想要内置的自动循环，只想让 Claude、Cursor 之类的客户端直接操作游戏，也可以。先按方式一装好，在控制台准备过一次游戏，再把下面这段加进客户端的 MCP 配置（路径换成你的插件目录，默认在用户目录的 `.dsh\minecraft-native-mcp` 下）：
+
+```json
+{
+  "mcpServers": {
+    "minecraft": {
+      "command": "node",
+      "args": ["C:/Users/你的用户名/.dsh/minecraft-native-mcp/src/mcp-server.mjs", "--launch"]
+    }
+  }
+}
 ```
 
-重新打开 DSH，在输入框上方 **标准模式右侧**点 **Minecraft**，浏览器会打开控制台。[插件目录收录申请 #11252](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/11252)已合并，当前目录的`fun`分类已包含本插件；也可使用上面的一行安装命令，不需要自行编译源码。
+`--launch` 会把游戏一起拉起来，然后等你的 AI 下指令。这种用法不需要 DeepSeek key，需要 Node 22.16 或更高版本。别让两个 AI 同时控制同一个角色。
 
-需要你准备两项：
+<details>
+<summary>Claude Code 一行命令</summary>
 
-- 已在启动器安装 **Minecraft Java1.21系列正式版本**。插件识别1.21至1.21.11，自动选择或由你指定；第三方启动器可以点“选择文件夹”。它复用已安装的原版客户端文件，创建独立Fabric实例。
-- 控制台内置 **AI 模型与指挥者配置**，可直接填写执行者 API Key（支持 DeepSeek 官方、阿里云百炼、OpenAI 及兼容接口、Gemini 原生、Claude 原生与自定义网关），留空时自动复用 DSH 官方 DeepSeek 凭据；密钥仅保存在本地 gitignore 的 `data/credentials.json`，不提交仓库。
-- 可选启用 **上帝视角指挥者**（内置定时巡检，或免 Key 交由外部 Agent 通过 `/api/commander/brief` 与 `/api/commander/log` 接管），首屏常驻滚动指挥日志、人类指令输入框与双端余额/用量（未启用或外部接管显示“无消耗”），一次性的密钥/环境/存档面板在配置就绪后默认折叠。
+```powershell
+claude mcp add minecraft -- node C:/Users/你的用户名/.dsh/minecraft-native-mcp/src/mcp-server.mjs --launch
+```
 
-在控制台按顺序使用：
+</details>
 
-1. **环境检查**直接显示游戏、Java、账户配置和运行文件的情况，缺失项旁边给出处理方法。
-2. 点 **准备游戏**，先确认已有Java21、运行库、服务器和对应版本模组，直接复用校验通过的文件；只有缺失或文件不完整时才下载补齐。同一版本继续使用原目录和缓存，不会每次另建一套环境。进度可见，也可取消重试。
-3. 实际启动、连接玩家并保存冻结后，才显示 **准备完成**并允许 **开始冒险**。准备详情会收起，随时可以展开。
+## 整体结构
 
-第一次需要联网访问Mojang、Fabric、GitHub和Maven等下载源，可能耗时数分钟。普通用户无需安装Git、Python或JDK，也不需要构建模组。失败时会显示发生在哪一步、具体原因和重试/选择目录等操作；“复制诊断信息”便于反馈问题。
+```mermaid
+flowchart LR
+    subgraph PC["你的电脑"]
+        C["控制台<br/>127.0.0.1:21940"] --> E["执行者模型<br/>DeepSeek 等"]
+        E -- "调用工具" --> T["MCP 工具层"]
+        T --> M["客户端模组<br/>+ Baritone 寻路"]
+        M --> G["真正的 Minecraft 客户端"]
+        S["本地服务端<br/>+ 辅助模组"] --- G
+    end
+    X["指挥者<br/>强模型 / 外部 Agent / 你"] -. "每 3 分钟看一次全局" .-> C
+    O["其他 MCP 客户端<br/>Claude、Cursor……"] -. "stdio" .-> T
+    G -. "捕获游戏窗口" .-> L["OBS / 直播伴侣"]
+```
 
-支持版本的 Fabric 启动清单及运行库校验值随插件提供，正常准备不再向 Fabric 配置接口逐次请求；已有运行文件仍按校验值复用。仅内置清单和缓存都缺失或损坏时才联网补取，单次请求15秒超时、最多尝试3次，成功后缓存；缺少的运行库本身仍需下载。
+想看细节，比如上下文怎么压缩、每个工具做了什么，读[架构说明](docs/architecture.md)。
 
-默认是普通自主游玩。默认每场120分钟，到时保存暂停；可以调整。辅助规则包含生命回复I、抗性提升I、夜视I、死亡不掉落、持弩猪灵中立，以及猪灵交易出末影珍珠的概率调高到约30%（原版约2%），模型已知；完整清单见[辅助通关](docs/architecture.md#辅助通关)。暂停保存冻结整局；保存停止关闭游戏；退出控制台释放其进程。
+## 想直播的话
 
-自主游戏历史已取消85KB直接裁剪：约10万输入token触发自动整理，保留约2.4万token近期完整记录和长期摘要。整理时冻结游戏并暂停计时，直播气泡持续显示“正在压缩上下文”；成功后继续，失败保留原记录并暂停。API实报校准估量，未测量时用保守字节上界，控制台注明估计；摘要请求照常计费。控制台及`/api/advisor`支持实时发送或清空可选“外部宏观建议”，未设置时完全不注入提示词。这只作用于自主游戏循环，不修改DSH聊天设置。见[上下文记忆](docs/architecture.md#上下文记忆)。
+<div align="center">
+<img src=".github/assets/stream-hud.jpg" width="640" alt="直播挂件：AI 用气泡说刚发生的事">
+<br><sub>气泡里是 AI 自己说的话：“骷髅总算倒了，刚才那一下掉了小半颗心。缓一口气，然后继续找矿。”</sub>
+</div>
 
-开发源码提供按需定位（含下界堡垒、烈焰人刷怪笼、末影人、末地要塞与末地传送门精确坐标）、埋藏矿石开采、一键安全回地表（`return_to_surface`）、水桶浇灌岩浆并安全采集黑曜石（`make_obsidian`）、烈焰人刷怪笼自动封顶围笼并内置低血后撤掩体回血（`farm_blaze_spawner`）、2 格高 3×3 安全伞盖刷末影人拾取末影珍珠（`hunt_enderman`）、近战猪灵交易、副手装盾（`equip_item` 支持 `offhand:true`）、背包合并、批量挖坑丢弃多格杂物（`drop_items` 支持 `slots`/`items` 数组与满包 36 格完整清单）、提速矿道挖掘（`dig_tunnel` 平道疾跑与并行安全检查）、多燃料批量烹饪（排除烈焰棒防误烧）、传送门建造与穿越、短桥、搭柱、拆水晶和龙落地近战。执行者自行决定阶段、路线和何时使用工具；可选指挥者每次巡检均可从 `/api/commander/brief` 自动获取全量 MCP 工具与参数清单、通关流程概览、世界规则与当前动作，并基于全图概览给出战略建议或保持静默。动作检查实际材料、位置和结果；随机世界照常生成，已有辅助规则见[辅助通关](docs/architecture.md#辅助通关)。这些改动尚未进入旧发布包。
-
-近战可由模型选择目标和背包中的武器，程序连续追击并按原生冷却挥击；仍可手动攻击。危险、目标丢失或武器将损坏时交回决策，弓箭和爆炸类目标需要其他战术。短等最多5秒、连续两次；反复无进展会诊断、重新规划或尝试已验证的局部脱困，不再仅因停滞结束整局。手动暂停、时长、余额和连接保护仍有效。
-
-在“我的世界存档”点 **新建世界**，填写名称、游戏版本及可选种子，创建后再准备游戏。可选择旧存档并点 **切换世界**；每个世界独立保存地图、背包和AI记忆，新建世界另有独立客户端身份与寻路缓存，复用游戏本体和运行库。切换、新建或删除前先保存并停止。**删除…**会再次显示世界名称，确认后将存档、AI记忆及专属缓存打包移入Windows回收站，包内附恢复说明；已有备份保留。
-
-## 可选直播扩展
-
-先装基础版，需要直播显示时再装：
+再装一个直播扩展，游戏画面左下角就会出现主播形象“大肥鱼”，用气泡说出 AI 正在干什么、刚遇到了什么；左上角还有一块目标板，写着它给自己定的当前目标。这些都直接画在游戏画面里，所以 OBS、抖音直播伴侣、B 站直播姬之类的软件，捕获游戏窗口就行。
 
 ```powershell
 dsh plugin --profile desktop add https://github.com/tianyingAquila/minecraft-native-mcp/releases/latest/download/dsh-minecraft-stream.tgz
 ```
 
-重开DSH，暂停后点 **Minecraft旁的直播扩展**，启用小鲸鱼、动态行动/事件气泡、偶尔的余额显示和直播预览。挂件直接画在游戏画面里，OBS、抖音直播伴侣等任意直播软件捕获 Minecraft 窗口即可，不绑定平台；以直播伴侣为例是添加 **游戏进程 → Minecraft的java.exe** 并缩放到画布。各软件的做法和备用绿幕见[直播说明](docs/streaming.md)。当前没有弹幕接收、语音或自动推流。
+开播和下播在你的直播软件里操作。暂时没有弹幕互动。具体设置见[直播接入](docs/streaming.md)。
 
-左上角“当前肥鱼的目标”常驻展示模型自己维护的阶段成果，与每步行动气泡独立；长句自动换行，完成或策略改变后才更新。模型每轮也会读回当前目标。普通矿道支持水平、向下和向上阶梯，向上会清理起步头顶并正常跳上，不是垂直盲挖。
+## 和原版生存不一样的地方
 
-暂停后点“关闭直播扩展，返回普通游玩”即可关闭显示。两种模式共用同一套游戏，不多开一套控制服务。
+为了让一局能在合理时间里打完，世界做了这些调整，AI 自己也知道：
 
-## 作为通用MCP使用
+- 常驻生命恢复 I、抗性提升 I、夜视；死亡不掉落。
+- 拿弩的猪灵不会主动打你。
+- 猪灵交易出末影珍珠的概率约 30%（原版约 2%）。
+- 矿石、下界要塞、末地要塞、末地门都可以直接查到坐标，不用到处丢末影之眼。
 
-完成游戏准备后，在兼容stdio MCP的客户端配置实际路径：
+这些都在代码里写明了，想玩纯原版可以改回去，见[辅助通关](docs/architecture.md#辅助通关)。
 
-```json
-{"mcpServers":{"minecraft-native":{"command":"node","args":["C:/projects/minecraft-native-mcp/src/mcp-server.mjs","--launch"]}}}
-```
+## 目前还做不到的
 
-`--launch`会启动游戏并等待工具指令，不启动DeepSeek自主循环，也不要求DeepSeek密钥。独立MCP需要Node22.16+。已有运行中的原生实例可以省略`--launch`，用`FISH_BRIDGE_CONFIG`指定其本机认证配置；退出时释放操作而不关闭外部游戏。避免多个控制器同时控制一个角色。
+- 只支持 Windows x64。
+- 下界、末地的高级工具只在 1.21.4 上实战过；其他 1.21.x 版本能编译、能跑基本操作，但没打过完整流程。
+- 完整通关只有上面那一次，而且有指挥者帮忙；换种子是分段测试的，还没在新种子上从零一口气打穿过。
+- 运行时别把游戏窗口最小化（被别的窗口挡住没关系）。
 
-空间摘要覆盖周围16格、上下12格，区分可见表面与保守地面连通；复杂洞穴可查询多层切片。`dig_tunnel`一次推进1–12格、最多90秒，危险或卡住时提前交回决策。自主提示词优先地表探索与建筑资源机会。截图只取游戏画面，允许探索远处地形/建筑及异常诊断，成功间隔15秒，无每小时张数限制，不是定时自动截图。完整参数以MCP工具列表为准。
+更多已知问题和取舍，见[通关复盘](docs/通关复盘与独立验收.md)的第八、九节。
 
-## 文件、升级与卸载
+## 文档
 
-默认工作目录是`$DSH_HOME/minecraft-native-mcp`（通常在用户目录`.dsh`下）：`data`保存世界和记忆，`runtime`保存便携工具及下载缓存，`logs`保存运行日志。不同游戏版本使用独立世界和记忆，原1.21.4世界继续沿用原位置。
+- [通关复盘与独立验收](docs/通关复盘与独立验收.md)：这一局的完整过程、四个 AI 怎么接力开发、问题出在哪
+- [换种子实测（2026-12）](docs/场景验收-2026-12.md)：8 个随机种子的分段测试和修复
+- [使用与恢复](docs/使用说明.md)：存档管理、升级卸载、备份恢复、本机设置、行动日志
+- [架构说明](docs/architecture.md) · [兼容与验证](docs/compatibility.md) · [直播接入](docs/streaming.md) · [验收记录](docs/验收.md)
 
-升级前保存停止并退出控制台，再更新插件并重开DSH。默认托管目录会备份旧源码后更新，保留世界和配置；自行配置`config.projectDirectory`的外部项目不会被自动覆盖。DSH已安装的依赖在项目内通过目录链接复用，避免再次下载。
+## 接下来想做的
 
-卸载基础版：`dsh plugin --profile desktop remove minecraft-native-mcp`。可选扩展使用`... remove dsh-minecraft-stream`。重开DSH后生效；需要清理工作目录时先备份世界再移走目录。插件只停止自己启动的进程。没有系统服务、开机启动、管理员安装或全局PATH修改。
+- 在新种子上从零一口气通关一次，并留下完整录像
+- 不带指挥者、只靠一个便宜模型打通整局
+- 下界刷烈焰人更稳（现在没有抗火药水时容易吃大伤害）
+- 其他 1.21.x 版本的末地实测
 
-## 验证与边界
+## 致谢与许可
 
-2026-11-05：当前源码将Zod更新至4.6.7，并修正背包装备与寻路组件快捷栏整理的冲突；117项自动测试、12版本客户端/服务端重新编译和构建产物完整性检查通过，`npm audit`报告0个已知漏洞。此结果仅针对当前源码依赖，不覆盖旧发布包；M8ven徽章显示其平台当前的发布者验证状态，扫描详情及时间以链接页面为准。第三方检查的接入状态、权限与撤销方式见[仓库检查](docs/architecture.md#第三方仓库检查)。
+核心基于 [mcpfabric](https://github.com/denfry/mcpfabric) 和 [Baritone](https://github.com/cabaletta/baritone)。主播形象素材来自 [DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)，介绍结构参考了 [minecraft-mcp-server](https://github.com/yuniko-software/minecraft-mcp-server)。本项目代码采用 MIT 许可，依赖的许可见[第三方说明](THIRD_PARTY.md)。
 
-2026-11-10：Minecraft 1.21.4 的九项受控阶段有实机通过记录，包括两种获取珍珠路线、裸水晶和铁栏杆水晶，以及自然落地时的一轮龙近战与撤离。龙战专项使用靠近龙头的起点，普通进场仍曾失败。细节见[分段验收](docs/compatibility.md#2026-11-10开发源码分段生存验收)。
-
-2026-12-01：Minecraft 1.21.4 双 AI 架构（执行者为百炼 DeepSeek V4.1 Flash，指挥者为外部 AI 子代理，带上帝视角）在随机生存存档中实机走通全流程终局，游戏内每一步由执行者调用工具完成；但开发期间多次修代码，有两步由开发会话直接操作（设门厅重生点、通关后跳返回门），详见[通关复盘](docs/通关复盘与独立验收.md)：12 眼激活末地门、过虚空桥上主岛、拆光 10/10 末地水晶（含铁笼塔与 40 格高塔四面围墙防击落）、无甲铁剑按外圈绕飞 + 落地进基岩坑输出击杀末影龙解锁 `[Free the End]`，随后由开发会话操作角色跃入中央返回传送门，带 51 级经验回到主世界；同时补齐了 `fight_dragon` 外圈低头防对视末影人与 `cross_portal` 末地返回传送门跨碗沿直跳修复（均为开发源码，尚未打入旧发布包；全新随机存档单次无人值守从零通关仍待长局复验）。
-
-Windows x64为当前支持平台，DSH0.2.0-rc.2为本机验证版本。逐游戏版本的编译/真实启动/挖掘/截图证据见[兼容表](docs/compatibility.md)。自动测试、构建和打包通过后才生成发布产物。
-
-核心基于[mcpfabric](https://github.com/denfry/mcpfabric)和[Baritone](https://github.com/cabaletta/baritone)，鲸鱼素材来自[DeepSeek Balance Whale Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget)。介绍结构参考[minecraft-mcp-server](https://github.com/yuniko-software/minecraft-mcp-server)。新增代码MIT许可，依赖许可见[第三方说明](THIRD_PARTY.md)。
+遇到问题或有想法，欢迎开 [Issue](https://github.com/tianyingAquila/minecraft-native-mcp/issues)。
