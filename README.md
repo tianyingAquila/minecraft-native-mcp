@@ -101,14 +101,14 @@ claude mcp add minecraft -- node C:/Users/你的用户名/.dsh/minecraft-native-
 flowchart LR
     subgraph PC["你的电脑"]
         C["控制台<br/>127.0.0.1:21940"] --> E["执行者模型<br/>DeepSeek 等"]
-        E -- "调用工具" --> T["MCP 工具层"]
+        E -->|调用工具| T["MCP 工具层"]
         T --> M["客户端模组<br/>+ Baritone 寻路"]
         M --> G["真正的 Minecraft 客户端"]
         S["本地服务端<br/>+ 辅助模组"] --- G
     end
-    X["指挥者<br/>强模型 / 外部 Agent / 你"] -. "每 3 分钟看一次全局" .-> C
-    O["其他 MCP 客户端<br/>Claude、Cursor……"] -. "stdio" .-> T
-    G -. "捕获游戏窗口" .-> L["OBS / 直播伴侣"]
+    X["指挥者<br/>强模型 / 外部 Agent / 你"] -.->|每 3 分钟看一次全局| C
+    O["其他 MCP 客户端<br/>Claude、Cursor……"] -.->|stdio| T
+    G -.->|捕获游戏窗口| L["OBS / 直播伴侣"]
 ```
 
 想看细节，比如上下文怎么压缩、每个工具做了什么，读[架构说明](docs/architecture.md)。

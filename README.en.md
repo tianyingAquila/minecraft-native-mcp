@@ -100,14 +100,14 @@ claude mcp add minecraft -- node C:/Users/<you>/.dsh/minecraft-native-mcp/src/mc
 flowchart LR
     subgraph PC["Your PC"]
         C["Dashboard<br/>127.0.0.1:21940"] --> E["Executor model<br/>DeepSeek etc."]
-        E -- "tool calls" --> T["MCP tools"]
+        E -->|tool calls| T["MCP tools"]
         T --> M["Client mod<br/>+ Baritone pathing"]
         M --> G["Real Minecraft client"]
         S["Local server<br/>+ assist mod"] --- G
     end
-    X["Commander<br/>strong model / external agent / you"] -. "every 3 minutes" .-> C
-    O["Other MCP clients<br/>Claude, Cursor..."] -. "stdio" .-> T
-    G -. "window capture" .-> L["OBS / Douyin Live Companion"]
+    X["Commander<br/>strong model / external agent / you"] -.->|every 3 minutes| C
+    O["Other MCP clients<br/>Claude, Cursor..."] -.->|stdio| T
+    G -.->|window capture| L["OBS / Douyin Live Companion"]
 ```
 
 For the details, such as how context is compacted and what each tool does, see [Architecture](docs/architecture.md) (mostly Chinese).
