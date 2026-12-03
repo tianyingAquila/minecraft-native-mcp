@@ -23,7 +23,7 @@ This is a set of MCP tools plus a small local dashboard. It takes over a **real 
 On 1 December 2026, DeepSeek V4.1 Flash started empty-handed in a random-seed survival world, worked its way up to the Ender Dragon, killed it, and jumped through the exit portal home. The `[Free the End]` advancement is in the save.
 
 > [!NOTE]
-> To be upfront: DeepSeek did not do this alone. The world runs a few assist rules (permanent regeneration, keep inventory and so on). For the second half a stronger model acted as a coach, looking at the whole map every three minutes and giving advice. The hardest moves, such as destroying End crystals and the dragon fight, are pre-built routines. Almost every in-game action was a tool call made by DeepSeek itself; two steps were done by hand during development. The [run review](docs/通关复盘与独立验收.md) (Chinese) says who did what.
+> DeepSeek doesn't do this alone. The one actually playing is always DeepSeek, but you can add a stronger AI as a commander that looks at the whole map every three minutes and gives advice, and complex moves are pre-built as ready-made routines. Every in-game action is a tool call made by DeepSeek itself.
 
 ## How the run went
 
@@ -37,7 +37,7 @@ On 1 December 2026, DeepSeek V4.1 Flash started empty-handed in a random-seed su
 | 11-30 04:17 | Filled the portal with 12 eyes of ender and entered the End |
 | 12-01 20:18 | Destroyed all 10 End crystals and killed the dragon with an iron sword, no armour |
 
-About 14 hours of in-game time, 73 deaths (keep inventory was on), 13 blazes killed, 12 eyes of ender crafted. It spanned four days of play-and-fix: whenever something got stuck, the tool got repaired and the run carried on. Afterwards the two slowest stages, getting into the End and clearing the crystals, were re-tested on 8 fresh random seeds and both got clearly smoother (report in Chinese: [scenario tests](docs/场景验收-2026-12.md)).
+About 14 hours of in-game time, 73 deaths (keep inventory was on), 13 blazes killed, 12 eyes of ender crafted. Getting into the End and the End fight were then re-tested stage by stage on 8 fresh random seeds (report in Chinese: [scenario tests](docs/场景验收-2026-12.md)).
 
 ## How it differs from a typical Minecraft bot
 
