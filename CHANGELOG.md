@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1 (2026-12-04)
+
+- Declare `"engines": { "dsh": ">=0.2.3" }` in `package.json` and `package-lock.json` so DSH hosts enforce HTTP route access checks (in response to `awesome-dsh-plugin#20888`; `dsh/index.mjs` already calls `connection?.requestRejection?.(req)`).
+- Update the README, compatibility notes and run review to document the DSH >= 0.2.3 requirement.
+- No gameplay, MCP tool, or Minecraft mod changes since 1.0.0; `dsh-minecraft-stream` remains at `1.0.0`.
+
 ## 1.0.0 (2026-12-03)
 
 The first release that has been played all the way to the Ender Dragon. On 2026-12-01 DeepSeek V4.1 Flash, as the executor, killed the dragon in a random-seed 1.21.4 survival world with a stronger model as commander and the assist rules below; two steps of that run were done by hand while debugging. The full record is in `docs/通关复盘与独立验收.md`.

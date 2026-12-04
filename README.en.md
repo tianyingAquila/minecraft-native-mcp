@@ -56,7 +56,7 @@ About 14 hours of in-game time, 73 deaths (keep inventory was on), 13 blazes kil
 
 You need a Windows x64 PC, a licensed Minecraft Java Edition (any of 1.21 to 1.21.11) and an API key for one model: DeepSeek, Alibaba Cloud Bailian, any OpenAI-compatible endpoint, Gemini or Claude. You don't need to install Java, Git or Python.
 
-### Option 1: through DSH (recommended)
+### Option 1: through DSH (recommended, requires DSH 0.2.3+)
 
 1. Install the plugin:
 

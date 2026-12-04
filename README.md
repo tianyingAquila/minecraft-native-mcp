@@ -57,7 +57,7 @@
 
 你需要：Windows x64 电脑、已安装的正版 Minecraft Java（1.21 到 1.21.11 都行），以及一个模型的 API key（DeepSeek 官方、阿里云百炼、OpenAI 兼容接口、Gemini、Claude 都支持）。Java、Git、Python 都不用自己装。
 
-### 方式一：用 DSH（推荐）
+### 方式一：用 DSH（推荐，需 DSH 0.2.3 及以上）
 
 1. 安装插件：
 

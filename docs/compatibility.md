@@ -1,6 +1,6 @@
 # 兼容与验证
 
-支持目标为Windows x64、Minecraft Java1.21系列正式版、Java21。当前DSH本机验证版本为0.2.0-rc.2。每个游戏版本使用对应Fabric/MCP/Baritone与独立辅助模组，不以放宽版本检查冒充兼容。
+支持目标为Windows x64、Minecraft Java1.21系列正式版、Java21；自 1.0.1 起在 package.json 声明要求 DSH >=0.2.3（满足宿主 HTTP 路由准入检查）。本机实机验证版本仍为 DSH 0.2.0-rc.2，尚未在 DSH >=0.2.3 上重跑实机验证。每个游戏版本使用对应Fabric/MCP/Baritone与独立辅助模组，不以放宽版本检查冒充兼容。
 
 ## 2026-11-05开发源码：上下文记忆
 
